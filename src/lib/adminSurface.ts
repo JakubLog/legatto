@@ -21,3 +21,11 @@ export function adminUrl(path: string, config: SurfaceConfig = RUNTIME_CONFIG): 
   const origin = config.adminOrigin.replace(/\/+$/, '');
   return `${origin}${path.startsWith('/') ? path : `/${path}`}`;
 }
+
+/**
+ * Panel administratora biura (konsola serwera biura pod `/console/` na hoście panelu administracyjnego);
+ * null, gdy instancja nie ma osobnego hosta (Vercel).
+ */
+export function consoleUrl(config: SurfaceConfig = RUNTIME_CONFIG): string | null {
+  return adminUrl('/console/', config);
+}

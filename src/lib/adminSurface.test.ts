@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { adminUrl, isAdminSurfaceRequired } from './adminSurface';
+import { adminUrl, consoleUrl, isAdminSurfaceRequired } from './adminSurface';
 
 describe('isAdminSurfaceRequired', () => {
   it('wymaga panelu tylko na powierzchni crm', () => {
@@ -27,5 +27,20 @@ describe('adminUrl', () => {
 
   it('zwraca null bez originu panelu (Vercel)', () => {
     expect(adminUrl('/biuro', { surface: null, adminOrigin: null })).toBeNull();
+  });
+});
+
+describe('consoleUrl', () => {
+  it('wskazuje /console/ na hoście panelu administracyjnego', () => {
+    expect(consoleUrl({ surface: 'crm', adminOrigin: 'https://admin.app.example.pl' })).toBe(
+      'https://admin.app.example.pl/console/',
+    );
+    expect(consoleUrl({ surface: 'admin', adminOrigin: 'https://admin.app.example.pl/' })).toBe(
+      'https://admin.app.example.pl/console/',
+    );
+  });
+
+  it('zwraca null bez originu panelu (Vercel)', () => {
+    expect(consoleUrl({ surface: null, adminOrigin: null })).toBeNull();
   });
 });

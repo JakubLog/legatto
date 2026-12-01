@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FocusEvent, type ReactNode } from 'react';
 import { NavLink } from 'react-router-dom';
-import { Pin, PinOff, Search } from 'lucide-react';
+import { ExternalLink, Pin, PinOff, Search } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { useAuth } from '@/contexts/AuthContext';
 import { useRoleLabel } from '@/hooks/useMpForms';
@@ -20,6 +20,10 @@ const HOVER_OPEN_DELAY_MS = 120;
 /** Etykiety znikają płynnie razem ze zwężaniem panelu; pozycje ikon się nie zmieniają. */
 const fadeLabel = (collapsed: boolean) =>
   cn('transition-opacity duration-200 motion-reduce:transition-none', collapsed && 'opacity-0');
+
+const NAV_ITEM_CLASS =
+  'flex h-11 items-center gap-2.5 overflow-hidden whitespace-nowrap rounded-lg px-3 text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring md:h-8';
+const NAV_ITEM_IDLE_CLASS = 'text-sidebar-foreground hover:bg-sidebar-accent/70 hover:text-foreground';
 
 interface SidebarContentProps {
   /**
@@ -109,17 +113,31 @@ export function SidebarContent({ collapsed = false, onNavigate, footer }: Sideba
                     end={end}
                     onClick={onNavigate}
                     className={({ isActive }) =>
-                      cn(
-                        'flex h-11 items-center gap-2.5 overflow-hidden whitespace-nowrap rounded-lg px-3 text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring md:h-8',
-                        isActive
-                          ? 'bg-sidebar-accent font-medium text-primary'
-                          : 'text-sidebar-foreground hover:bg-sidebar-accent/70 hover:text-foreground',
-                      )
+                      cn(NAV_ITEM_CLASS, isActive ? 'bg-sidebar-accent font-medium text-primary' : NAV_ITEM_IDLE_CLASS)
                     }
                   >
                     <Icon className="h-4 w-4 shrink-0" aria-hidden />
                     <span className={cn('min-w-0 truncate', fadeLabel(collapsed))}>{label}</span>
                   </NavLink>
+                </li>
+              ))}
+              {section.links?.map(({ href, label, Icon }) => (
+                <li key={href}>
+                  <a
+                    href={href}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={onNavigate}
+                    className={cn(NAV_ITEM_CLASS, NAV_ITEM_IDLE_CLASS)}
+                  >
+                    <Icon className="h-4 w-4 shrink-0" aria-hidden />
+                    <span className={cn('min-w-0 truncate', fadeLabel(collapsed))}>{label}</span>
+                    <ExternalLink
+                      className={cn('ml-auto h-3.5 w-3.5 shrink-0 text-sidebar-muted', fadeLabel(collapsed))}
+                      aria-hidden
+                    />
+                    <span className="sr-only">(otwiera się w nowej karcie)</span>
+                  </a>
                 </li>
               ))}
             </ul>

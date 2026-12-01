@@ -13,6 +13,7 @@ import {
   MapPinned,
   Newspaper,
   Plug,
+  ServerCog,
   Settings,
   Signature,
   Sparkles,
@@ -23,6 +24,7 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import type { AppRole } from '@/integrations/supabase/types';
+import { consoleUrl } from '@/lib/adminSurface';
 import { INSTANCE } from '@/lib/instance';
 import { isAdmin } from '@/lib/permissions';
 
@@ -37,10 +39,19 @@ export interface NavItem {
   desktopOnly?: boolean;
 }
 
+/** Link poza SPA (inny host), otwierany w nowej karcie. */
+export interface ExternalNavItem {
+  href: string;
+  label: string;
+  Icon: LucideIcon;
+}
+
 export interface NavSection {
   id: 'main' | 'tools' | 'admin';
   label: string | null;
   items: NavItem[];
+  /** Linki zewnętrzne pod pozycjami sekcji (poza wyszukiwarką i tytułami tras). */
+  links?: ExternalNavItem[];
 }
 
 export const MAIN_NAV_ITEMS: NavItem[] = [
@@ -127,11 +138,24 @@ export const PROFILE_NAV_ITEM: NavItem = {
   keywords: ['konto', 'hasło', 'mfa', 'avatar', 'powiadomienia', 'e-mail', 'push'],
 };
 
-/** Sekcje nawigacji widoczne dla danej roli (te same warunki co trasy z RoleGuard). */
-export function getNavSections(role: AppRole | null | undefined): NavSection[] {
+/**
+ * Sekcje nawigacji widoczne dla danej roli (te same warunki co trasy z RoleGuard). Administracja na VPS
+ * dostaje link do panelu administratora biura; na Vercelu (bez hosta panelu) go nie ma.
+ */
+export function getNavSections(
+  role: AppRole | null | undefined,
+  officeConsoleUrl: string | null = consoleUrl(),
+): NavSection[] {
   const sections: NavSection[] = [{ id: 'main', label: null, items: MAIN_NAV_ITEMS }];
   if (isAdmin(role)) {
-    sections.push({ id: 'admin', label: 'Administracja', items: ADMIN_NAV_ITEMS });
+    sections.push({
+      id: 'admin',
+      label: 'Administracja',
+      items: ADMIN_NAV_ITEMS,
+      links: officeConsoleUrl
+        ? [{ href: officeConsoleUrl, label: 'Panel administratora biura', Icon: ServerCog }]
+        : undefined,
+    });
   } else if (role) {
     sections.push({ id: 'tools', label: 'Narzędzia', items: [INTEGRATIONS_NAV_ITEM, TRASH_NAV_ITEM] });
   }
