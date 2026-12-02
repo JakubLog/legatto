@@ -1,5 +1,5 @@
 # Obraz `functions` (VPS biura): edge-runtime z self-hosted Supabase v0.8.4, router upstream
-# (docker/functions/main, bez zmian) i funkcje z supabase/functions. Cache modułów (npm/jsr) jest
+# (docker/functions/main, bez zmian poza przypiętą wersją jsr:@panva/jose) i funkcje z supabase/functions. Cache modułów (npm/jsr) jest
 # zasiany w buildzie - w runtime kontener nie ma montowań ani dostępu do registry.
 # Budowany z katalogu głównego repo: docker build -f docker/functions/Dockerfile .
 #

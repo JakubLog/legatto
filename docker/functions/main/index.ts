@@ -1,4 +1,6 @@
-import * as jose from 'jsr:@panva/jose@6'
+// Legatto: wersja przypięta (upstream ma `@6`); router nie dostaje mapy importów, a modules.lock
+// wymaga tych samych modułów w każdym buildzie (nowe wydanie jsr rozjechało cache wydania 0.1.3).
+import * as jose from 'jsr:@panva/jose@6.2.18'
 import { startMemoryPressureLoop } from './memory-pressure.ts'
 
 console.log('main function started')
