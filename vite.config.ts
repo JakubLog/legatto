@@ -243,7 +243,9 @@ export default defineConfig(({ mode }) => {
           ],
           navigateFallback: '/index.html',
           // /n/<slug> = wersja online newslettera serwowana przez api/newsletter-view (nie SPA).
-          navigateFallbackDenylist: [/^\/api\//, /^\/n\//],
+          // /console/ = panel serwera biura na hoście admin (osobny serwis za Caddy, nie SPA):
+          // bez tego wpisu zainstalowany service worker podaje index.html zamiast panelu.
+          navigateFallbackDenylist: [/^\/api\//, /^\/n\//, /^\/console(\/|$)/],
           // Obsługa web push (public/push-sw.js) w wygenerowanym service workerze.
           importScripts: ['/push-sw.js'],
         },
