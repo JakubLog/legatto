@@ -53,9 +53,11 @@ export function configChecks(env: Env): Record<string, boolean> {
   };
 }
 
-async function probe(fetchImpl: typeof fetch, url: string, apiKey: string): Promise<boolean> {
+async function probe(fetchImpl: typeof fetch, url: string, apiKey: string, bearer = false): Promise<boolean> {
   try {
-    const res = await fetchImpl(url, { headers: { apikey: apiKey }, signal: AbortSignal.timeout(PROBE_TIMEOUT_MS) });
+    const headers: Record<string, string> = { apikey: apiKey };
+    if (bearer) headers.Authorization = `Bearer ${apiKey}`;
+    const res = await fetchImpl(url, { headers, signal: AbortSignal.timeout(PROBE_TIMEOUT_MS) });
     await res.body?.cancel();
     return res.ok;
   } catch {
@@ -71,10 +73,13 @@ export function createInternalHandler(options: InternalOptions): (req: IncomingM
     const checks: Record<string, boolean> = configChecks(env);
     const base = env.SUPABASE_URL?.trim().replace(/\/+$/, '');
     const anon = env.SUPABASE_ANON_KEY?.trim();
-    if (base && anon) {
+    const service = env.SUPABASE_SERVICE_ROLE_KEY?.trim();
+    if (base && anon && service) {
+      // Bramka Supabase (Envoy) nie wydaje już korzenia PostgREST (/rest/v1/, schemat OpenAPI)
+      // kluczowi anon: odpowiada 403. Sonda idzie kluczem service_role, tylko w sieci legatto-int.
       const [auth, rest] = await Promise.all([
         probe(fetchImpl, `${base}/auth/v1/health`, anon),
-        probe(fetchImpl, `${base}/rest/v1/`, anon),
+        probe(fetchImpl, `${base}/rest/v1/`, service, true),
       ]);
       checks.auth = auth;
       checks.rest = rest;
