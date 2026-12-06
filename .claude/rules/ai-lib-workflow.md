@@ -64,7 +64,7 @@ ai-lib/
   context-map/
     INDEX.md              ← Główny spis treści: Feature Registry, ADR, Log Zmian (czytaj ZAWSZE)
     app-context.md        ← Kontekst biznesowy (szablon)
-    security-rules.md     ← Reguły bezpieczeństwa (#1-30)
+    security-rules.md     ← Reguły bezpieczeństwa (#1-33)
     features/             ← Dokumentacja per feature
       foundation.md, kontakty.md, sprawy.md, kalendarz.md, teren.md,
       interpelacje.md, budzet.md, mcp-integration.md, powiadomienia.md,

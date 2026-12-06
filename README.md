@@ -94,7 +94,8 @@ Kod, `vercel.json` i migracje są wspólne; dane posła są tylko w bazie (`app_
   (`age1…`) i więcej niż jednego odbiorcę - zrzut zawiera całą bazę (`auth.*`, sekrety TOTP), a archiwa żyją latami,
   więc szyfrowanie klasyczne jest podatne na „zbierz teraz, odszyfruj później”.
 - TLS do poolera: `PGSSLROOTCERT` = certyfikat CA z Dashboard → Database → SSL Configuration; skrypt wymusza
-  `sslmode=verify-full` (także przy `restore`) i odrzuca `sslmode` w adresie bazy. Wymiany kluczy pooler nie robi
+  `sslmode=verify-full` (także przy `restore`) i przyjmuje adres bazy tylko jako `postgresql://…` bez parametrów
+  (`?…`; parametr URL, np. alias `ssl=true`, wygrywa z `PGSSLMODE`). Wymiany kluczy pooler nie robi
   hybrydowo (obserwacja 2026-12-06: tylko X25519) - to ryzyko resztkowe dostawcy do czasu przeniesienia instancji na
   VPS (`ai-lib/context-map/security-rules.md`, #32).
 - Przeszyfrowanie starych archiwów X25519 (jednorazowo, na maszynie operatora, bez zapisu odszyfrowanego zrzutu na dysk):

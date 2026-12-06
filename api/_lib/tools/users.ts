@@ -210,17 +210,24 @@ export const usersTools: ToolDefinition[] = [
         if (!office.is_active) throw new ToolValidationError('Nie można przypisać nieaktywnego biura.');
       }
 
+      // Warunek na odczytany stan: równoległa zmiana roli/aktywności (np. przez Posła) między odczytem
+      // a zapisem unieważnia ocenę strażnika wyżej - wtedy zero wierszy i błąd zamiast zapisu.
       const { data, error } = await supabase
         .from('profiles')
         .update(update)
         .eq('id', id)
+        .eq('role', current.role)
+        .eq('is_active', current.is_active)
         .select(ADMIN_COLUMNS)
-        .single();
+        .maybeSingle();
       if (error) {
         // Strażnik profiles (trigger): 42501 = własna rola/aktywność, 23514 = ostatni aktywny Poseł.
         // service_role nie ma auth.uid(), więc 42501 łapie tu walidacja wyżej; 23514 działa zawsze.
         if (error.code === '42501' || error.code === '23514') throw new ToolValidationError(error.message);
         throw new DbError(error);
+      }
+      if (!data) {
+        throw new ToolValidationError('Rola lub aktywność konta zmieniła się w trakcie operacji - odczytaj konto ponownie.');
       }
       await logAudit(ctx, 'mcp.user_update', {
         entityType: 'profile',

@@ -335,6 +335,114 @@ end $$;
 rollback;
 
 -- ---------------------------------------------------------------------------
+-- A6/A8: odrzucenie przez strażnika przy budowaniu (finish failed zero_address*) cofa
+-- zgłoszenia szkiców z migawki joba; inny błąd ich nie rusza. Wycofanie zgłoszenia przy
+-- jobie w toku dokłada job, który zastąpi stronę ze szkicem.
+-- ---------------------------------------------------------------------------
+begin;
+update public.app_settings set value = '"https://jan-kowalski.pl"' where key = 'public_site_url';
+insert into public.newsletter_issues (id, subject, template, html_web)
+values ('99999999-9999-4999-8999-999999999991', 'Szkic z adresem portalu', '{}', '<p>portal</p>'),
+       ('99999999-9999-4999-8999-999999999992', 'Drugi szkic', '{}', '<p>tekst</p>');
+-- Szkic zgłoszony po starcie joba (nie było go w migawce) i szkic już opublikowany.
+insert into public.newsletter_issues (id, subject, template, html_web, web_publish_requested_at, web_published_at)
+values ('99999999-9999-4999-8999-999999999993', 'Zgłoszony później', '{}', '<p>później</p>', now() + interval '1 second', null),
+       ('99999999-9999-4999-8999-999999999994', 'Opublikowany', '{}', '<p>online</p>', now() - interval '1 day', now() - interval '1 day');
+select pg_temp.as_posel(null);
+select public.request_newsletter_publication('99999999-9999-4999-8999-999999999991') is not null as ok \gset
+reset role;
+set role legatto_publisher;
+do $$
+declare
+  v_job uuid;
+begin
+  select job_id into v_job from public.service_site_publisher_claim();
+  perform public.service_site_publisher_finish(v_job, 'failed', null, 'timeout');
+end $$;
+reset role;
+do $$
+begin
+  if (select web_publish_requested_at from public.newsletter_issues
+       where id = '99999999-9999-4999-8999-999999999991') is null then
+    raise exception 'FAIL: błąd timeout cofnął zgłoszenie szkicu';
+  end if;
+end $$;
+select pg_temp.as_posel(null);
+select public.request_newsletter_publication('99999999-9999-4999-8999-999999999992') is not null as ok \gset
+reset role;
+set role legatto_publisher;
+do $$
+declare
+  v_job uuid;
+begin
+  select job_id into v_job from public.service_site_publisher_claim();
+  perform set_config('test.job', v_job::text, true);
+  perform public.service_site_publisher_finish(v_job, 'failed', null, 'zero_address');
+  perform set_config('test.snap', public.service_site_snapshot()::text, true);
+end $$;
+reset role;
+do $$
+begin
+  if exists (select 1 from public.newsletter_issues
+              where id in ('99999999-9999-4999-8999-999999999991', '99999999-9999-4999-8999-999999999992')
+                and web_publish_requested_at is not null) then
+    raise exception 'FAIL: zero_address nie cofnął zgłoszeń szkiców z migawki';
+  end if;
+  if exists (select 1 from jsonb_array_elements(current_setting('test.snap')::jsonb -> 'newsletters') n
+              join public.newsletter_issues i on i.slug = n ->> 'slug'
+             where i.id in ('99999999-9999-4999-8999-999999999991', '99999999-9999-4999-8999-999999999992')) then
+    raise exception 'FAIL: szkic odrzucony przez strażnika nadal w migawce';
+  end if;
+  if (select web_publish_requested_at from public.newsletter_issues
+       where id = '99999999-9999-4999-8999-999999999993') is null then
+    raise exception 'FAIL: cofnięto zgłoszenie późniejsze niż start joba';
+  end if;
+  if (select web_publish_requested_at from public.newsletter_issues
+       where id = '99999999-9999-4999-8999-999999999994') is null then
+    raise exception 'FAIL: cofnięto zgłoszenie opublikowanego wydania';
+  end if;
+  if not exists (select 1 from public.audit_log where action = 'site.publish_failed'
+                   and entity_id = current_setting('test.job')::uuid
+                   and metadata ->> 'newsletters_released' = '2') then
+    raise exception 'FAIL: brak newsletters_released w audycie joba';
+  end if;
+end $$;
+
+-- Wycofanie bez joba w toku nie dokłada joba; przy jobie w toku dokłada (N-D3).
+select pg_temp.as_posel(null);
+select public.request_newsletter_publication('99999999-9999-4999-8999-999999999991') is not null as ok \gset
+select public.withdraw_newsletter_publication('99999999-9999-4999-8999-999999999991');
+select public.request_newsletter_publication('99999999-9999-4999-8999-999999999991') is not null as ok \gset
+reset role;
+do $$
+begin
+  if (select count(*) from public.site_publish_jobs where status = 'queued') <> 1 then
+    raise exception 'FAIL: wycofanie bez joba w toku dołożyło job';
+  end if;
+end $$;
+set role legatto_publisher;
+select job_id is not null as ok from public.service_site_publisher_claim() \gset
+reset role;
+select pg_temp.as_posel(null);
+select public.withdraw_newsletter_publication('99999999-9999-4999-8999-999999999991');
+reset role;
+do $$
+declare
+  v_queued uuid;
+begin
+  select id into v_queued from public.site_publish_jobs where status = 'queued';
+  if v_queued is null then
+    raise exception 'FAIL: wycofanie przy jobie w toku nie dołożyło joba';
+  end if;
+  if not exists (select 1 from public.audit_log where action = 'newsletter.publish_withdrawn'
+                   and entity_id = '99999999-9999-4999-8999-999999999991'
+                   and metadata ->> 'job_id' = v_queued::text) then
+    raise exception 'FAIL: brak job_id w audycie wycofania';
+  end if;
+end $$;
+rollback;
+
+-- ---------------------------------------------------------------------------
 -- A6: anon bez get_public_* i słowników
 -- ---------------------------------------------------------------------------
 begin;

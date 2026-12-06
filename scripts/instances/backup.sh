@@ -11,7 +11,8 @@
 #    nigdy w BACKUP_DB_URL - nie trafia wtedy do argv/ps ani do logów).
 #   Odbiorca tylko postkwantowy age1pq1... (ML-KEM-768 + X25519; age >= 1.3: `age-keygen -pq -o <plik>`).
 #   Połączenie z bazą zawsze sslmode=verify-full; PGSSLROOTCERT = certyfikat CA z Dashboard → Database
-#   → SSL Configuration. sslmode w adresie bazy jest odrzucany (parametr URL wygrywa z PGSSLMODE).
+#   → SSL Configuration. Adres bazy tylko jako URI postgresql://… bez parametrów (`?…`): parametr
+#   połączenia (sslmode, alias ssl=true, nazwa kodowana procentowo) wygrywa z PGSSLMODE.
 #
 # Odtworzenie do NOWEGO, pustego projektu Supabase (ta sama wersja Postgresa, bez `supabase db push`;
 # schemat i historia migracji pochodzą z kopii):
@@ -30,7 +31,7 @@ set -euo pipefail
 umask 077
 
 usage() {
-  sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,29p' "$0" | sed 's/^# \{0,1\}//'
   exit 2
 }
 
@@ -45,10 +46,12 @@ no_password_in_url() {
   fi
 }
 
-# TLS do Postgresa: weryfikacja certyfikatu i nazwy hosta względem CA Supabase, bez obniżania przez URL.
+# TLS do Postgresa: weryfikacja certyfikatu i nazwy hosta względem CA Supabase, bez obniżania przez adres.
+# Odrzucamy każdy parametr URI i format klucz=wartość: libpq ma aliasy (ssl=true → sslmode=require)
+# i dekoduje procentowo nazwy parametrów, więc czarna lista nazw dałoby się obejść.
 require_verified_tls() {
-  if [[ "$1" =~ [?\&]sslmode= ]]; then
-    echo "Usuń sslmode z adresu bazy - skrypt wymusza sslmode=verify-full." >&2
+  if [[ ! "$1" =~ ^postgres(ql)?://[^?]*$ ]]; then
+    echo "Adres bazy: tylko postgresql://użytkownik@host:port/baza bez parametrów (?…) - skrypt wymusza sslmode=verify-full." >&2
     exit 2
   fi
   if [[ -z "${PGSSLROOTCERT:-}" || ! -f "$PGSSLROOTCERT" ]]; then

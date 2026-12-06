@@ -124,8 +124,14 @@ describe('backup.sh dump', () => {
     }
   });
 
-  it('odrzuca sslmode w adresie bazy (parametr URL ma pierwszeństwo przed PGSSLMODE)', () => {
-    const { status, calls } = dump({ BACKUP_DB_URL: `${DB_URL}?sslmode=require` });
+  it.each([
+    ['sslmode', `${DB_URL}?sslmode=require`],
+    ['alias ssl=true', `${DB_URL}?ssl=true`],
+    ['nazwa kodowana procentowo', `${DB_URL}?%73slmode=disable`],
+    ['inny parametr', `${DB_URL}?application_name=x`],
+    ['format klucz=wartość', 'host=aws-0-eu-west-1.pooler.supabase.com user=postgres.ref sslmode=disable'],
+  ])('odrzuca adres bazy z parametrami (%s; parametr wygrywa z PGSSLMODE)', (_, url) => {
+    const { status, calls } = dump({ BACKUP_DB_URL: url });
     expect(status).toBe(2);
     expect(calls.some((c) => c.name === 'pg_dump')).toBe(false);
   });
@@ -162,5 +168,17 @@ describe('backup.sh restore', () => {
     });
     expect(status).toBe(2);
     expect(calls.some((c) => c.name === 'pg_restore' || c.name === 'psql')).toBe(false);
+  });
+
+  it('odrzuca adres bazy z parametrami', () => {
+    const archive = path.join(dir, 'stara.dump.age');
+    fs.writeFileSync(archive, 'x');
+    const { status, calls } = run(['restore', archive], {
+      RESTORE_DB_URL: `${DB_URL}?ssl=true`,
+      BACKUP_AGE_IDENTITY: path.join(dir, 'id.txt'),
+      PGSSLROOTCERT: caCert,
+    });
+    expect(status).toBe(2);
+    expect(calls.some((c) => c.name === 'pg_restore' || c.name === 'psql' || c.name === 'age')).toBe(false);
   });
 });

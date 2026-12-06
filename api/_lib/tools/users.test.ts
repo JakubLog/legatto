@@ -8,35 +8,44 @@ const ADMIN_ID = '22222222-2222-4222-8222-222222222222';
 const WORKER_ID = '33333333-3333-4333-8333-333333333333';
 const OFFICE_ID = '44444444-4444-4444-8444-444444444444';
 
-const profiles: Record<string, { id: string; role: string; office_id: string | null; is_active: boolean }> = {};
+type Profile = { id: string; role: string; office_id: string | null; is_active: boolean };
+const profiles: Record<string, Profile> = {};
 const updates: Array<{ id: string; values: Record<string, unknown> }> = [];
+// Zmiana równoległa wykonana między odczytem a zapisem (wyścig odczyt→zapis).
+let beforeWrite: (() => void) | null = null;
 
-// Minimal stand-in for the service_role client: reads profiles/offices, records profile updates.
+// Minimal stand-in for the service_role client: reads profiles/offices, records profile updates
+// that match every .eq() filter against the row state at write time (like PostgREST).
 function fakeServiceClient() {
   return {
     from(table: string) {
       let pendingUpdate: Record<string, unknown> | null = null;
-      let filterId: string | null = null;
+      const filters: Record<string, unknown> = {};
       const builder = {
         select: () => builder,
         update: (values: Record<string, unknown>) => {
           pendingUpdate = values;
           return builder;
         },
-        eq: (_column: string, value: string) => {
-          filterId = value;
+        eq: (column: string, value: unknown) => {
+          filters[column] = value;
           return builder;
         },
         maybeSingle: async () => {
-          if (table === 'offices') return { data: { id: filterId, is_active: true }, error: null };
-          return { data: filterId ? (profiles[filterId] ?? null) : null, error: null };
+          const id = filters.id as string | undefined;
+          if (table === 'offices') return { data: { id, is_active: true }, error: null };
+          if (!pendingUpdate) return { data: id ? (profiles[id] ?? null) : null, error: null };
+          beforeWrite?.();
+          const row = id ? profiles[id] : undefined;
+          const matches =
+            row && Object.entries(filters).every(([column, value]) => row[column as keyof Profile] === value);
+          if (!row || !matches) return { data: null, error: null };
+          updates.push({ id: row.id, values: pendingUpdate });
+          return { data: { ...row, ...pendingUpdate }, error: null };
         },
         single: async () => {
-          if (pendingUpdate && filterId) {
-            updates.push({ id: filterId, values: pendingUpdate });
-            return { data: { ...profiles[filterId], ...pendingUpdate }, error: null };
-          }
-          return { data: null, error: { code: 'PGRST116', message: 'no rows' } };
+          const result = await builder.maybeSingle();
+          return result.data ? result : { data: null, error: { code: 'PGRST116', message: 'no rows' } };
         },
       };
       return builder;
@@ -70,6 +79,7 @@ function usersUpdate() {
 
 beforeEach(() => {
   updates.length = 0;
+  beforeWrite = null;
   profiles[POSEL_ID] = { id: POSEL_ID, role: 'posel', office_id: null, is_active: true };
   profiles[ADMIN_ID] = { id: ADMIN_ID, role: 'administrator', office_id: OFFICE_ID, is_active: true };
   profiles[WORKER_ID] = { id: WORKER_ID, role: 'pracownik', office_id: OFFICE_ID, is_active: true };
@@ -131,5 +141,27 @@ describe('users_update: konto Posła zmienia tylko Poseł (EDGE-6, reguła #28)'
     const result = await usersUpdate().handler({ id: WORKER_ID, is_active: false }, posel);
     expect(result.isError).toBeFalsy();
     expect(updates).toEqual([{ id: WORKER_ID, values: { is_active: false } }]);
+  });
+
+  it('zapis nie przechodzi, gdy rolę zmieniono między odczytem a zapisem (Poseł awansował konto)', async () => {
+    beforeWrite = () => {
+      profiles[WORKER_ID] = { ...profiles[WORKER_ID], role: 'posel' };
+    };
+    await expect(usersUpdate().handler({ id: WORKER_ID, role: 'asystent' }, admin)).rejects.toBeInstanceOf(
+      ToolValidationError,
+    );
+    expect(updates).toEqual([]);
+    expect(profiles[WORKER_ID].role).toBe('posel');
+  });
+
+  it('zapis nie przechodzi, gdy aktywność zmieniono między odczytem a zapisem', async () => {
+    profiles[WORKER_ID] = { ...profiles[WORKER_ID], is_active: false };
+    beforeWrite = () => {
+      profiles[WORKER_ID] = { ...profiles[WORKER_ID], role: 'posel', is_active: true };
+    };
+    await expect(usersUpdate().handler({ id: WORKER_ID, is_active: true }, admin)).rejects.toBeInstanceOf(
+      ToolValidationError,
+    );
+    expect(updates).toEqual([]);
   });
 });

@@ -6,6 +6,9 @@ import { describe, expect, it } from 'vitest';
 // klasyczny algorytm asymetryczny (lista NSA CNSA 2.0: ECDSA/ECDH/EdDSA/X25519/RSA i krzywe), musi być
 // na liście poniżej z uzasadnieniem. Nowe użycie nie przejdzie CI bez świadomej decyzji. Nazwy grup
 // hybrydowych (np. X25519MLKEM768, age1pq1) nie są trafieniami. Testy i wektory testowe są pomijane.
+// Wzorzec obejmuje nazwy algorytmów (WebCrypto, JWK, JWT), API node:crypto (createSign/createVerify,
+// generateKeyPair*, publicEncrypt…, Diffie-Hellman) i biblioteki (@noble/curves z p256/p384, jose,
+// jsonwebtoken, elliptic, tweetnacl, node-forge, libsodium) - także importy jsr:/npm:/URL.
 // Inwentarz z właścicielami i procedurami rotacji: ai-lib/context-map/security-rules.md, #32.
 
 const ROOT = path.join(import.meta.dirname, '..');
@@ -13,8 +16,23 @@ const SCANNED = ['api', 'server', 'src', 'site', 'packages', 'supabase/functions
 const EXTENSIONS = /\.(ts|tsx|mjs|js|sh)$/;
 const SKIP = /(^|\/)(node_modules|dist|test|fixtures)\/|\.test\.(ts|tsx|mjs)$/;
 
-const CLASSICAL =
-  /namedCurve|\bP-(?:256|384|521)\b|prime256v1|secp\d+[rk]1|\b[xX]25519\b|\b[eE]d25519\b|\bECDSA\b|\bECDH\b|createECDH|generateVAPIDKeys|\bRSA(?:-|SSA|_|\b)|\bES256\b|\bRS256\b|\bEdDSA\b|generateKeyPair|\bage1(?!pq1)[02-9ac-hj-np-z]/;
+const CLASSICAL = new RegExp(
+  [
+    // Nazwy algorytmów i krzywych (WebCrypto, JWK, JWT, TLS).
+    /namedCurve|\bP-(?:256|384|521)\b|prime256v1|secp\d+[rk]1|\b[xX](?:25519|448)\b|\b[eE]d(?:25519|448)\b/,
+    /\bECDSA\b|\bECDH\b|\bRSA(?:-|SSA|_|\b)|\bEdDSA\b|\b(?:ES|RS|PS)(?:256|384|512)K?\b/,
+    /\bkty['"]?\s*:\s*['"](?:EC|OKP|RSA)['"]/,
+    // node:crypto.
+    /createECDH|\bcreate(?:Sign|Verify)\b|\b(?:public|private)(?:En|De)crypt\b|[dD]iffieHellman|generateKeyPair/,
+    // Biblioteki (import z pakietu, jsr:, npm: albo URL).
+    /generateVAPIDKeys|\bp(?:256|384|521)\b|@noble\/curves/,
+    /['"/:](?:jose|jsonwebtoken|elliptic|tweetnacl|node-forge|node-rsa|libsodium[\w-]*)(?:@[^'"/]*)?(?:\/[^'"]*)?['"]/,
+    // Odbiorca age X25519 (nie age1pq1).
+    /\bage1(?!pq1)[02-9ac-hj-np-z]/,
+  ]
+    .map((part) => part.source)
+    .join('|'),
+);
 
 /** Plik albo katalog (z `/` na końcu) -> uzasadnienie. */
 const ALLOWED: Record<string, string> = {
@@ -31,8 +49,8 @@ const ALLOWED: Record<string, string> = {
   'api/_lib/notifications/settings.ts': 'para VAPID (P-256, RFC 8292) - bez wariantu PQ w protokole',
   'api/_lib/notifications/push.ts': 'web push (ECDH P-256 + AES-128-GCM, RFC 8291) - treść bez danych',
   'src/lib/pushSubscription.ts': 'subskrypcja push przeglądarki (klucz VAPID serwera)',
-  // Router funkcji upstream: gałąź ES256/RS256 uśpiona (na VPS HS256, JWT_JWKS puste).
-  'docker/functions/main/index.ts': 'router edge-runtime upstream - weryfikacja JWT HS256, gałąź JWKS nieużywana',
+  // Router funkcji upstream: gałąź ES256/RS256 (jose, JWKS) uśpiona (na VPS HS256, JWT_JWKS puste).
+  'docker/functions/main/index.ts': 'router edge-runtime upstream (jose) - weryfikacja JWT HS256, gałąź JWKS nieużywana',
   // Narzędzia operatora: kontrole i wymuszenia PQ (nazywają algorytmy klasyczne, żeby je odrzucać).
   'scripts/instances/backup.sh': 'odrzuca odbiorców age X25519, wymaga age1pq1',
   'scripts/instances/policy.mjs': 'weakJwksKeys: wykrywa klasyczne klucze podpisu JWT',
@@ -64,10 +82,45 @@ describe('inwentarz kryptografii asymetrycznej', () => {
   });
 
   it('wzorzec łapie algorytmy klasyczne, a nie nazwy hybryd', () => {
-    for (const sample of ["namedCurve: 'P-256'", 'x25519.getSharedSecret', 'ed25519.sign', 'ES256', 'RSA-OAEP', 'age1qzwa7s']) {
+    const classical = [
+      "namedCurve: 'P-256'",
+      'x25519.getSharedSecret',
+      'ed25519.sign',
+      'Ed448',
+      'ES256',
+      'ES384',
+      'PS256',
+      'RSA-OAEP',
+      "{ kty: 'OKP', crv }",
+      "crypto.createSign('sha256')",
+      'createVerify(alg)',
+      'generateKeyPairSync',
+      'publicEncrypt(key, data)',
+      'createDiffieHellman(2048)',
+      "import { p256 } from '@noble/curves/nist.js'",
+      'p384.sign(msg, key)',
+      "import * as jose from 'jose'",
+      "import * as jose from 'jsr:@panva/jose@6.2.18'",
+      "const jwt = require('jsonwebtoken')",
+      "import { ec } from 'elliptic'",
+      "import nacl from 'tweetnacl'",
+      'age1qzwa7s',
+    ];
+    for (const sample of classical) {
       expect(sample).toMatch(CLASSICAL);
     }
-    for (const sample of ['X25519MLKEM768', 'age1pq1qqqq', 'ML-KEM-768', 'ML-DSA-65', 'SHA-256', 'HS256']) {
+    const hybridOrSymmetric = [
+      'X25519MLKEM768',
+      'age1pq1qqqq',
+      'ML-KEM-768',
+      'ML-DSA-65',
+      'SHA-256',
+      'HS256',
+      'HS512',
+      'createHmac',
+      "import { hash } from 'josefina'",
+    ];
+    for (const sample of hybridOrSymmetric) {
       expect(sample).not.toMatch(CLASSICAL);
     }
   });
