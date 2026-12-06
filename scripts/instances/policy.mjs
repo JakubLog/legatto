@@ -50,7 +50,7 @@ export const PRO_AUTH_CONFIG = {
 export const REQUIRED_EDGE_SECRETS = ['ALLOWED_ORIGINS', 'AUTH_REDIRECT_URL', 'TURNSTILE_SECRET', 'PUBLIC_SUBMISSION_IP_SALT'];
 
 /** Edge Functions usunięte z repo; wdrożona pozostałość to FAIL w doctor.mjs (`supabase functions delete <slug>`). */
-export const RETIRED_EDGE_FUNCTIONS = ['ai-proxy'];
+export const RETIRED_EDGE_FUNCTIONS = ['ai-proxy', 'getresponse-proxy'];
 
 /** Dane instancji muszą zostać w UE (region projektu Supabase `eu-*`). */
 export function isEuRegion(region) {

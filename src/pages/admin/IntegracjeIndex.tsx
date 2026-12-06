@@ -24,10 +24,12 @@ import { useAuth } from '@/contexts/AuthContext';
 import { useAiConnection } from '@/hooks/useAi';
 import { useNotificationsAdminStatus } from '@/hooks/useNotifications';
 import { useMcpTokens } from '@/hooks/useMcpTokens';
-import { useGRStatus } from '@/hooks/useGetResponse';
+import { useNewsletterSettings, useNewsletterStatus } from '@/hooks/useNewsletter';
 import { useSecretSettingsStatus } from '@/hooks/useSecretSettings';
 import { canWrite, isAdmin } from '@/lib/permissions';
 import { INSTANCE } from '@/lib/instance';
+import { AI_PROVIDER_LABELS, NEWSLETTER_PROVIDER_LABELS, NEWSLETTER_PROVIDER_SECRET } from '@/lib/integration-providers';
+import { RUNTIME_CONFIG } from '@/lib/runtime-config';
 import { cn } from '@/lib/utils';
 import { plural } from '@/components/public/publicFormat';
 
@@ -41,7 +43,7 @@ export default function IntegracjeIndex() {
   // Kafelki konfiguracji tylko na komputer (trasy w DesktopOnlyRoute) - lista do informacji na telefonie.
   const desktopOnlyNames = [
     ...(showMcp ? ['Claude MCP'] : []),
-    ...(admin && INSTANCE.getresponse ? ['GetResponse'] : []),
+    ...(admin && INSTANCE.newsletter ? ['newsletter'] : []),
     ...(admin && INSTANCE.ics ? ['kalendarze ICS'] : []),
     ...(admin && INSTANCE.ai ? ['AI'] : []),
     ...(admin ? ['powiadomienia'] : []),
@@ -65,7 +67,7 @@ export default function IntegracjeIndex() {
             {showMcp && <McpTile />}
             {admin && (
               <>
-                {INSTANCE.getresponse && <GetResponseTile />}
+                {INSTANCE.newsletter && <NewsletterTile />}
                 {INSTANCE.ics && <IcsTile />}
                 {INSTANCE.ai && <AiTile />}
                 <NotificationsTile />
@@ -132,16 +134,23 @@ function IntegrationCard({
   );
 }
 
-function GetResponseTile() {
+function NewsletterTile() {
+  const settingsQ = useNewsletterSettings();
   const secretsQ = useSecretSettingsStatus();
-  const hasKey = secretsQ.data?.getresponse_api_key.configured === true;
-  const statusQ = useGRStatus(hasKey);
+  const provider = settingsQ.data?.provider;
+  const allowed = provider !== undefined && RUNTIME_CONFIG.newsletterProviders.includes(provider);
+  const hasKey = provider !== undefined && secretsQ.data?.[NEWSLETTER_PROVIDER_SECRET[provider]].configured === true;
+  const statusQ = useNewsletterStatus(allowed && hasKey);
 
   let status: ReactNode;
-  if (secretsQ.isLoading) {
+  if (settingsQ.isLoading || secretsQ.isLoading) {
     status = (
       <StatusPill tone="neutral" icon={<Loader2 className="h-3 w-3 animate-spin" />}>Ładowanie</StatusPill>
     );
+  } else if (RUNTIME_CONFIG.newsletterProviders.length === 0) {
+    status = <StatusPill tone="neutral">Brak dostawcy</StatusPill>;
+  } else if (!allowed) {
+    status = <StatusPill tone="warning">Wybierz dostawcę</StatusPill>;
   } else if (!hasKey) {
     status = <StatusPill tone="neutral">Nieskonfigurowane</StatusPill>;
   } else if (statusQ.isLoading) {
@@ -160,14 +169,14 @@ function GetResponseTile() {
 
   return (
     <IntegrationCard
-      to="/biuro/admin/integracje/getresponse"
+      to="/biuro/admin/integracje/newsletter"
       icon={Mail}
       iconClassName="bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
-      name="GetResponse"
-      tagline="Newsletter, kampanie e-mail"
+      name="Newsletter"
+      tagline={allowed && provider ? NEWSLETTER_PROVIDER_LABELS[provider] : 'GetResponse albo Resend'}
       description={
         <>
-          Klucz API, lista odbiorców i adres nadawcy. Wykorzystywane przez moduł „Kampanie
+          Dostawca wysyłki, klucz API, lista odbiorców i adres nadawcy. Wykorzystywane przez moduł „Kampanie
           e-mail” w zakładce Kontakty.
         </>
       }
@@ -226,17 +235,20 @@ function IcsTile() {
 
 function AiTile() {
   const connectionQ = useAiConnection();
+  const connection = connectionQ.data;
+  // Nazwa dostawcy tylko, gdy AI jest skonfigurowane (klucz w panelu albo u operatora).
+  const provider = connection?.ok === false && connection.code === 'AI_NOT_CONFIGURED' ? null : connection?.provider;
 
   return (
     <IntegrationCard
       to="/biuro/admin/integracje/ai"
       icon={Sparkles}
       iconClassName="bg-violet-500/10 text-violet-600 dark:text-violet-400"
-      name="AI (Claude)"
-      tagline="Bezpośrednie API Claude"
-      description="Klucz API i model dla asystenta PoliAI oraz raportów AI w module Budżet."
+      name="AI"
+      tagline={provider ? AI_PROVIDER_LABELS[provider] : 'Wybór dostawcy AI'}
+      description="Dostawca, klucz API i model dla asystenta PoliAI, raportów AI w module Budżet i odczytu załączników."
       status={
-        <AiStatusBadge isLoading={connectionQ.isLoading} connection={connectionQ.data} error={connectionQ.error} />
+        <AiStatusBadge isLoading={connectionQ.isLoading} connection={connection} error={connectionQ.error} />
       }
       desktopOnly
     />

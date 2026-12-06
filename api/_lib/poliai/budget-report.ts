@@ -3,7 +3,7 @@
 //
 // Liczby liczy baza (service_budget_analytics) - ta sama analityka co ekran Analityka. Model
 // dostaje gotowe liczby i liste wydatkow miesiaca oraz poprzedniego, pisze interpretacje jako JSON
-// wg schematu BUDGET_REPORT_SCHEMA (structured outputs; = BudgetReportContent w
+// wg schematu BUDGET_REPORT_SCHEMA (structured outputs dostawcy AI; = BudgetReportContent w
 // src/integrations/supabase/types.ts). Wynik walidowany zod, zapis w budget_reports (service_role).
 // Bez wymuszonego narzedzia: nowsze modele (np. claude-sonnet-5-5) nie przyjmuja tool_choice
 // "tool" ani thinking "disabled".
@@ -12,7 +12,7 @@ import { z } from 'zod';
 import type { McpAuthContext } from '../auth.js';
 import { getServiceClient } from '../supabase.js';
 import { DbError, errorSummary } from '../log-safe.js';
-import { AnthropicApiError, structuredOutput } from './anthropic.js';
+import { AiProviderError } from './providers/types.js';
 import { enforceDailyLimit, HttpError, type AiSettings } from './session.js';
 
 // Miesieczny limit koszyka: app_settings.budget_settings ({ monthly_limit_pln }, edycja Posla w UI,
@@ -396,7 +396,7 @@ async function loadExpenses(month: string): Promise<{ rows: ReportExpense[]; tru
 
 function modelError(err: unknown): HttpError {
   if (err instanceof HttpError) return err;
-  if (err instanceof AnthropicApiError) return new HttpError(502, err.message, err.code);
+  if (err instanceof AiProviderError) return new HttpError(502, err.message, err.code);
   if (err instanceof Error && err.name === 'TimeoutError') {
     return new HttpError(504, 'Przygotowanie raportu trwało za długo. Spróbuj ponownie.');
   }
@@ -438,11 +438,12 @@ export async function generateBudgetReport(
   const [expenses, limit] = await Promise.all([loadExpenses(month), loadMonthlyLimit()]);
   // Migawka z limitem z chwili generowania - widok raportu pokazuje wykorzystanie wzgledem niego.
   const snapshot = { ...(analytics.raw as Record<string, unknown>), monthly_limit_pln: limit };
-  const output = await structuredOutput({
+  const output = await settings.llm.structuredOutput({
     apiKey: settings.apiKey,
     model: settings.model,
     system: BUDGET_REPORT_SYSTEM,
     prompt: buildBudgetReportPrompt(analytics.raw, expenses.rows, expenses.truncated, limit),
+    schemaName: 'budget_report',
     schema: BUDGET_REPORT_SCHEMA,
     maxTokens: MAX_OUTPUT_TOKENS,
     effort: 'high',

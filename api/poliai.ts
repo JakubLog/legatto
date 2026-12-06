@@ -1,8 +1,10 @@
 // POST /api/poliai - PoliAI, asystent AI w aplikacji (panel z prawej strony).
 //
 // Sesja Supabase (Bearer access_token, aal2) -> kontekst jak w MCP (rola, zakres danych),
-// model Claude z kluczem i modelem z env operatora albo Integracje -> AI, narzedzia z rejestru MCP
-// (api/_lib/tools). Odpowiedz to strumien SSE (kontrakt: ai-lib/plans/2026-10-25-poliai.md).
+// model dostawcy AI (Anthropic albo Mistral; dostawca, klucz i model z env operatora albo
+// Integracje -> AI - api/_lib/poliai/session.ts, adaptery w api/_lib/poliai/providers), narzedzia
+// z rejestru MCP (api/_lib/tools). Odpowiedz to strumien SSE (kontrakt: ai-lib/plans/2026-10-25-poliai.md),
+// ten sam dla kazdego dostawcy.
 //
 // Historia rozmowy jest w bazie (poliai_conversations) - klient wysyla conversation_id i nowa
 // wiadomosc albo decyzje. Narzedzia odczytu wykonuja sie od razu, narzedzia zapisu dopiero po
@@ -19,8 +21,8 @@
 // wymuszone narzedzie glownego modelu, zapis w budget_reports; api/_lib/poliai/budget-report.ts).
 // Kontrakt: ai-lib/plans/2026-10-26-budzet-analityka-raporty-ai.md.
 //
-// POST /api/poliai?op=connection - weryfikacja klucza (GET /v1/models) i lista modeli dla
-// Integracje -> AI; tylko Posel i Administrator. Odpowiedz JSON, bledy Anthropic jako ok: false.
+// POST /api/poliai?op=connection - weryfikacja klucza (lista modeli dostawcy) i lista modeli dla
+// Integracje -> AI; tylko Posel i Administrator. Odpowiedz JSON, bledy konfiguracji i dostawcy jako ok: false.
 //
 // INSTANCE_AI != on: kazda operacja = 404 AI_DISABLED, zanim dotkniemy sesji, bazy i sekretow.
 //
@@ -30,6 +32,7 @@ import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { isPoselRole, type McpAuthContext } from './_lib/auth.js';
 import { logAudit } from './_lib/audit.js';
 import { operatorAi, rejectIfAiDisabled } from './_lib/instance.js';
+import type { AiProviderId } from '../src/lib/integration-providers.js';
 import { getSiteIdentity, mpForms } from './_lib/siteIdentity.js';
 import { callTool, getTool } from './_lib/tools/index.js';
 import {
@@ -47,27 +50,20 @@ import {
   type ResolvedAttachments,
   type ToolUse,
 } from './_lib/poliai/conversation.js';
-import {
-  AnthropicApiError,
-  describeAnthropicError,
-  listModels,
-  streamIntro,
-  streamModel,
-  suggestActions,
-  type StreamEvent,
-  type SuggestedAction,
-} from './_lib/poliai/anthropic.js';
+import { AiProviderError, type StreamEvent } from './_lib/poliai/providers/types.js';
 import {
   buildIntroPrompt,
   buildSuggestPrompt,
   buildSystemPrompt,
   buildTools,
   INTRO_SYSTEM,
+  suggestActions,
   SUGGEST_SYSTEM,
+  type SuggestedAction,
 } from './_lib/poliai/prompt.js';
 import {
-  COMPACT_AT_TOKENS,
   compactContext,
+  compactionThreshold,
   PAST_CONVERSATIONS_TOOL,
   runPastConversations,
   summarizeConversation,
@@ -79,7 +75,14 @@ import {
   saveConversation,
   type Conversation,
 } from './_lib/poliai/store.js';
-import { authenticate, enforceDailyLimit, HttpError, requireAiSettings, type AiSettings } from './_lib/poliai/session.js';
+import {
+  AiConfigError,
+  authenticate,
+  enforceDailyLimit,
+  HttpError,
+  requireAiSettings,
+  type AiSettings,
+} from './_lib/poliai/session.js';
 import { bindAttachments, claimAttachments, prepareAttachment, resolveAttachments } from './_lib/poliai/attachments.js';
 import { generateBudgetReport } from './_lib/poliai/budget-report.js';
 import { errorSummary } from './_lib/log-safe.js';
@@ -178,7 +181,7 @@ async function executeToolUses(
 async function runIntro(settings: AiSettings, messages: ApiMessage[], signal: AbortSignal, send: Send): Promise<string> {
   let text = '';
   try {
-    await streamIntro(
+    await settings.llm.streamIntro(
       {
         apiKey: settings.apiKey,
         model: settings.fastModel,
@@ -218,7 +221,7 @@ async function afterTurn(
     if (!signal.aborted) console.warn(`[poliai] ${what} failed`, errorSummary(err));
   };
 
-  const suggestions = suggestActions({
+  const suggestions = suggestActions(settings.llm, {
     ...fast,
     system: SUGGEST_SYSTEM,
     prompt: buildSuggestPrompt(conversation.messages),
@@ -231,7 +234,7 @@ async function afterTurn(
     })
     .catch(warn('suggestions'));
 
-  const memory = summarizeConversation(fast, conversation, attachments)
+  const memory = summarizeConversation({ llm: settings.llm, ...fast }, conversation, attachments)
     .then(({ title, summary }) => {
       conversation.summary = summary;
       if (!conversation.title && title) {
@@ -242,10 +245,10 @@ async function afterTurn(
     .catch(warn('memory'));
 
   const compaction = (async () => {
-    if (lastInputTokens < COMPACT_AT_TOKENS) return;
+    if (lastInputTokens < compactionThreshold(settings.llm.contextWindowTokens)) return;
     const cut = compactionCut(conversation.messages, conversation.contextFrom);
     if (cut === null) return;
-    conversation.contextSummary = await compactContext(fast, conversation, cut, attachments);
+    conversation.contextSummary = await compactContext({ llm: settings.llm, ...fast }, conversation, cut, attachments);
     conversation.contextFrom = cut;
     send({ type: 'compacted', context_from: cut });
   })().catch(warn('compaction'));
@@ -299,14 +302,23 @@ async function handleBudgetReport(req: VercelRequest, res: VercelResponse) {
 }
 
 /**
- * POST /api/poliai?op=connection - klucz (GET /v1/models) i lista modeli; tylko Posel i Administrator.
- * Brak klucza i bledy Anthropic jako 200 `{ ok: false, code }` - UI pokazuje stan, nie wyjatek.
- * `operator_managed`: klucz / model z env operatora (panel ich nie zmienia). Klucz operatora blokuje
- * tez model (AI_MODEL albo domyslny) - patrz requireAiSettings.
+ * POST /api/poliai?op=connection - klucz (lista modeli dostawcy) i lista modeli; tylko Posel i Administrator.
+ * Bledy konfiguracji (brak klucza, dostawca niedostepny na instancji) i dostawcy jako 200
+ * `{ ok: false, provider, code }` - UI pokazuje stan, nie wyjatek. `operator_managed`: dostawca i klucz /
+ * model z env operatora (panel ich nie zmienia). Klucz operatora blokuje tez model (AI_MODEL albo
+ * domyslny dostawcy). Bez klucza AI_MODEL blokuje model tylko u dostawcy operatora (`modelProvider`)
+ * - przy innym aktywnym dostawcy, albo gdy dostawca nie jest znany (blad przed rozstrzygnieciem),
+ * model wybiera panel. Patrz requireAiSettings.
  */
 async function handleConnection(req: VercelRequest, res: VercelResponse) {
   const operator = operatorAi();
-  const operatorManaged = { key: operator.apiKey !== null, model: operator.model !== null || operator.apiKey !== null };
+  const operatorKey = operator.apiKey !== null;
+  const operatorManaged = (active: AiProviderId | null) => ({
+    provider: operatorKey,
+    key: operatorKey,
+    model: operatorKey || (operator.model !== null && active !== null && operator.modelProvider === active),
+  });
+  let provider: AiProviderId | null = null;
   try {
     const ctx = await authenticate(req);
     if (!isPoselRole(ctx.userRole)) {
@@ -314,24 +326,32 @@ async function handleConnection(req: VercelRequest, res: VercelResponse) {
       throw new HttpError(403, `Sprawdzenie połączenia AI jest dostępne dla ${mp.genitive} i Administratora`);
     }
     const settings = await requireAiSettings();
-    const models = await listModels(settings.apiKey, AbortSignal.timeout(CONNECTION_TIMEOUT_MS)).catch((err: unknown) => {
-      if (err instanceof AnthropicApiError) throw err;
+    provider = settings.provider;
+    const models = await settings.llm.listModels(settings.apiKey, AbortSignal.timeout(CONNECTION_TIMEOUT_MS)).catch((err: unknown) => {
+      if (err instanceof AiProviderError) throw err;
       // Timeout albo blad sieci - jak niedostepna usluga.
       console.warn('[poliai] connection check failed', errorSummary(err));
-      throw describeAnthropicError(503, '');
+      throw settings.llm.describeError(503, '');
     });
     return res.status(200).json({
       ok: true,
+      provider: settings.provider,
       model: settings.model,
       model_available: models.some((m) => m.id === settings.model),
       models,
-      operator_managed: operatorManaged,
+      operator_managed: operatorManaged(settings.provider),
     });
   } catch (err) {
-    if (err instanceof AnthropicApiError || (err instanceof HttpError && err.code === 'AI_NOT_CONFIGURED')) {
-      return res
-        .status(200)
-        .json({ ok: false, status: err.status, code: err.code, error: err.message, operator_managed: operatorManaged });
+    if (err instanceof AiProviderError || err instanceof AiConfigError) {
+      const active = err instanceof AiConfigError ? err.provider : provider;
+      return res.status(200).json({
+        ok: false,
+        provider: active,
+        status: err.status,
+        code: err.code,
+        error: err.message,
+        operator_managed: operatorManaged(active),
+      });
     }
     if (err instanceof HttpError) return res.status(err.status).json({ error: err.message, code: err.code });
     throw err;
@@ -455,6 +475,7 @@ async function handlerInner(req: VercelRequest, res: VercelResponse) {
       conversation.id,
       messages,
       contextStart(messages, conversation.contextSummary, conversation.contextFrom),
+      settings.llm.imageBudget,
     );
     let lastInputTokens = 0;
     for (let calls = 0; ; calls++) {
@@ -468,7 +489,7 @@ async function handlerInner(req: VercelRequest, res: VercelResponse) {
       }
 
       send({ type: 'assistant_start' });
-      const response = await streamModel(
+      const response = await settings.llm.streamChat(
         {
           apiKey: settings.apiKey,
           model: settings.model,
@@ -509,7 +530,7 @@ async function handlerInner(req: VercelRequest, res: VercelResponse) {
     }
   } catch (err) {
     if (!abort.signal.aborted) {
-      if (err instanceof AnthropicApiError) {
+      if (err instanceof AiProviderError) {
         send({ type: 'error', error: err.message, code: err.code });
       } else {
         console.error('[poliai] stream error', errorSummary(err));

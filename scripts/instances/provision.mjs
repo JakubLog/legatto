@@ -170,7 +170,8 @@ console.log(`
 2. supabase functions deploy --project-ref ${ref}                     (Edge Functions; db push ich nie wdraża)
 3. Supabase → Database → Network restrictions: zawęź dostęp do Postgresa (aplikacja używa tylko HTTPS API).
 4. Vercel: projekt z repo, zmienne z .env.example (VITE_SUPABASE_URL=https://${ref}.supabase.co, klucze, CRON_SECRET,
-   INSTANCE_AI, INSTANCE_MCP, INSTANCE_EMAIL = on|off - brak = off; opcjonalnie INSTANCE_PUSH/GETRESPONSE/ICS, ICS_ALLOWED_HOSTS,
+   INSTANCE_AI, INSTANCE_MCP, INSTANCE_EMAIL = on|off - brak = off; opcjonalnie INSTANCE_PUSH/NEWSLETTER/ICS, ICS_ALLOWED_HOSTS,
+   AI_PROVIDERS/NEWSLETTER_PROVIDERS (brak = wszyscy dostawcy),
    OAUTH_ISSUER=${origin}), domena ${domain};
    alias *.vercel.app przekieruj na domenę albo usuń. Zmiana INSTANCE_* wymaga ponownego wdrożenia.
 5. Plan Pro: kopie zapasowe / PITR, HIBP, limity sesji (potem uruchom ten skrypt ponownie).

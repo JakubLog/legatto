@@ -2,16 +2,24 @@ import type * as PdfJsModule from 'pdfjs-dist/legacy/build/pdf.mjs';
 import type { AttachmentBlock, AttachmentKind } from '@/lib/poliai';
 
 // Przygotowanie załączników PoliAI w przeglądarce: kompresja obrazów i stron PDF do
-// standardowego tieru wizji Claude oraz wyciąganie tekstu (ai-lib/plans/2026-10-26-poliai-zalaczniki.md).
+// standardowego tieru wizji Claude (mieści się też w limitach wizji Mistral) oraz wyciąganie tekstu
+// (ai-lib/plans/2026-10-26-poliai-zalaczniki.md). Pliki są wspólne dla obu dostawców AI - ten sam
+// załącznik działa po zmianie dostawcy.
 
 export const MAX_FILES = 5;
 export const MAX_FILE_BYTES = 20 * 1024 * 1024;
 export const MAX_PDF_PAGES = 30;
 export const MAX_TEXT_CHARS = 150_000;
 
-/** Dłuższy bok obrazu po kompresji. */
+/**
+ * Dłuższy bok obrazu po kompresji. Mistral (docs.mistral.ai, Vision) przyjmuje do 1540x1540 i sam
+ * zmniejsza większe obrazy - nadwyżka 28 px nie zmienia jakości odczytu.
+ */
 const MAX_EDGE_PX = 1568;
-/** Limit tokenów wizualnych: ceil(w/28) * ceil(h/28). */
+/**
+ * Limit tokenów wizualnych: ceil(w/28) * ceil(h/28). Obecne modele Mistral (Large/Medium 3, Small 3.2)
+ * liczą obraz tak samo (≈ w*h/784, 784 = 28²), więc limit ogranicza koszt u obu dostawców.
+ */
 const MAX_VISION_TOKENS = 1568;
 const VISION_TILE_PX = 28;
 const QUALITY = 0.82;
@@ -141,7 +149,8 @@ export function attachmentMeta(block: Pick<AttachmentBlock, 'kind' | 'name' | 'p
 }
 
 /**
- * Wymiary w standardowym tierze wizji Claude: dłuższy bok ≤ 1568 px i ≤ 1568 tokenów wizualnych.
+ * Wymiary w standardowym tierze wizji Claude: dłuższy bok ≤ 1568 px i ≤ 1568 tokenów wizualnych
+ * (u Mistral ta sama siatka 28 px, patrz MAX_VISION_TOKENS).
  * `upscale` tylko dla stron PDF (wektor) - zdjęć nie powiększamy.
  */
 function visionSize(width: number, height: number, upscale: boolean): { width: number; height: number } {

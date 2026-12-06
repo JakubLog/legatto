@@ -260,4 +260,54 @@ begin
 end $$;
 rollback;
 
+-- ---------------------------------------------------------------------------
+-- Dostawcy integracji: klucze Mistral / Resend newslettera w Vault, wybór dostawcy,
+-- dane wysyłki wydania tylko z serwera
+-- ---------------------------------------------------------------------------
+begin;
+select pg_temp.as_posel(null);
+select public.set_secret_setting('mistral_api_key', 'mistral-test-1234');
+select public.set_secret_setting('newsletter_resend_api_key', 're_test_abcd');
+do $$
+begin
+  if (select hint from public.get_secret_settings_status() where key = 'mistral_api_key') <> '••••1234' then
+    raise exception 'FAIL: status klucza Mistral';
+  end if;
+  if not (select configured from public.get_secret_settings_status() where key = 'newsletter_resend_api_key') then
+    raise exception 'FAIL: status klucza Resend newslettera';
+  end if;
+  begin
+    perform public.set_secret_setting('openai_api_key', 'x');
+    raise exception 'FAIL: klucz spoza allow-listy przyjęty';
+  exception when invalid_parameter_value then null;
+  end;
+  begin
+    insert into public.app_settings (key, value) values ('mistral_api_key', '"jawny"');
+    raise exception 'FAIL: klucz Mistral jawnym tekstem w app_settings';
+  exception when insufficient_privilege or check_violation then null;
+  end;
+  insert into public.app_settings (key, value) values ('ai_provider', '"mistral"')
+    on conflict (key) do update set value = excluded.value;
+  begin
+    insert into public.app_settings (key, value) values ('newsletter_provider', '"mailchimp"')
+      on conflict (key) do update set value = excluded.value;
+    raise exception 'FAIL: nieznany dostawca newslettera przyjęty';
+  exception when check_violation then null;
+  end;
+  begin
+    insert into public.newsletter_issues (subject, template, html_web, provider, provider_newsletter_id)
+    values ('x', '{}', '<p>x</p>', 'resend', 'abc');
+    raise exception 'FAIL: klient ustawił dostawcę wysyłki';
+  exception when insufficient_privilege then null;
+  end;
+end $$;
+reset role;
+do $$
+begin
+  if (select count(*) from public.service_get_secrets(array['mistral_api_key', 'newsletter_resend_api_key'])) <> 2 then
+    raise exception 'FAIL: service_get_secrets nie widzi nowych kluczy';
+  end if;
+end $$;
+rollback;
+
 select 'LEGATTO FEATURE TESTS: PASS' as result;

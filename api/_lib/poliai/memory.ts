@@ -1,23 +1,24 @@
 // Pamiec PoliAI:
-// 1. W obrebie rozmowy - kompresja: gdy wejscie modelu przekracza COMPACT_AT_TOKENS, starsze tury
-//    zastepuje streszczenie (szybki model), a 2 ostatnie tury zostaja w pelnej postaci.
+// 1. W obrebie rozmowy - kompresja: gdy wejscie modelu przekracza prog (80% okna kontekstu dostawcy),
+//    starsze tury zastepuje streszczenie (szybki model), a 2 ostatnie tury zostaja w pelnej postaci.
 // 2. Miedzy rozmowami - po kazdej zakonczonej turze szybki model aktualizuje tytul (raz) i
 //    podsumowanie rozmowy; glowny model czyta podsumowania innych rozmow narzedziem
 //    poliai_past_conversations (tylko wlasne rozmowy uzytkownika).
 
 import { z } from 'zod';
 import type { McpAuthContext } from '../auth.js';
-import { forcedToolCall, type AnthropicTool } from './anthropic.js';
+import type { LlmProvider, ToolSpec } from './providers/types.js';
 import { attachmentLabel, attachmentText, type ApiMessage, type ResolvedAttachments } from './conversation.js';
 import { listPastConversations, type Conversation } from './store.js';
 
-// Okno kontekstu modeli Claude 4.6+/5.x: 200k tokenow; kompresja przy ~80%.
-const CONTEXT_WINDOW_TOKENS = 200_000;
-export const COMPACT_AT_TOKENS = Math.round(CONTEXT_WINDOW_TOKENS * 0.8);
+/** Prog kompresji kontekstu (tokeny wejscia) - ok. 80% okna kontekstu dostawcy. */
+export function compactionThreshold(contextWindowTokens: number): number {
+  return Math.round(contextWindowTokens * 0.8);
+}
 
 export const PAST_CONVERSATIONS_TOOL = 'poliai_past_conversations';
 
-export const PAST_CONVERSATIONS_DEF: AnthropicTool = {
+export const PAST_CONVERSATIONS_DEF: ToolSpec = {
   name: PAST_CONVERSATIONS_TOOL,
   description:
     'Przegląda podsumowania poprzednich rozmów użytkownika z PoliAI (tylko jego własnych, ostatnie 90 dni). ' +
@@ -81,7 +82,7 @@ function transcript(
 
 const MemoryOutput = z.object({ title: z.string().trim().min(1).max(120).optional(), summary: z.string().trim().min(1).max(4000) });
 
-const MEMORY_TOOL: AnthropicTool = {
+const MEMORY_TOOL: ToolSpec = {
   name: 'save_conversation_memory',
   description: 'Zapisuje tytuł i podsumowanie rozmowy.',
   input_schema: {
@@ -99,17 +100,18 @@ const MEMORY_SYSTEM = `Tworzysz pamięć rozmów asystenta PoliAI w biurze posel
 - summary: zwięzłe podsumowanie do 120 słów: czego użytkownik szukał, kluczowe ustalenia i fakty (nazwy spraw, osoby, daty, decyzje), wykonane operacje i otwarte wątki. Bez ogólników.`;
 
 export interface MemoryRequest {
+  llm: LlmProvider;
   apiKey: string;
   model: string;
   signal: AbortSignal;
 }
 
 export async function summarizeConversation(
-  req: MemoryRequest,
+  { llm, ...req }: MemoryRequest,
   conversation: Conversation,
   attachments: ResolvedAttachments,
 ): Promise<{ title: string | null; summary: string }> {
-  const input = await forcedToolCall({
+  const input = await llm.forcedToolCall({
     ...req,
     maxTokens: 800,
     tool: MEMORY_TOOL,
@@ -124,7 +126,7 @@ export async function summarizeConversation(
 
 const CompactOutput = z.object({ summary: z.string().trim().min(1).max(20_000) });
 
-const COMPACT_TOOL: AnthropicTool = {
+const COMPACT_TOOL: ToolSpec = {
   name: 'save_context_summary',
   description: 'Zapisuje streszczenie wcześniejszej części rozmowy.',
   input_schema: { type: 'object', properties: { summary: { type: 'string' } }, required: ['summary'] },
@@ -136,12 +138,12 @@ Pomiń powtórzenia i dane nieistotne. Pisz po polsku, punktami, maks. ok. 1500 
 
 /** Streszczenie messages[from:cut] (wraz z poprzednim streszczeniem) - wynik zastepuje te tury w wejsciu modelu. */
 export async function compactContext(
-  req: MemoryRequest,
+  { llm, ...req }: MemoryRequest,
   conversation: Conversation,
   cut: number,
   attachments: ResolvedAttachments,
 ): Promise<string> {
-  const input = await forcedToolCall({
+  const input = await llm.forcedToolCall({
     ...req,
     maxTokens: 4000,
     tool: COMPACT_TOOL,

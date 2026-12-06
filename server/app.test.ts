@@ -182,7 +182,9 @@ describe('nagłówki proxy i runtime-config', () => {
       appTitle: 'Biuro X',
       adminOrigin: 'https://admin.app.example.pl',
       icsAllowedHosts: [],
-      instance: { ai: false, mcp: true, email: false, push: false, getresponse: false, ics: false },
+      aiProviders: [],
+      newsletterProviders: [],
+      instance: { ai: false, mcp: true, email: false, push: false, newsletter: false, ics: false },
     });
   });
 });

@@ -78,7 +78,7 @@ export const INTEGRATIONS_NAV_ITEM: NavItem = {
   // Słowa kluczowe tylko włączonych integracji - inaczej wyszukiwarka prowadziłaby do nieistniejących kafelków.
   keywords: [
     ...(INSTANCE.mcp ? ['mcp', 'claude'] : []),
-    ...(INSTANCE.getresponse ? ['getresponse'] : []),
+    ...(INSTANCE.newsletter ? ['newsletter'] : []),
     ...(INSTANCE.ics ? ['ics'] : []),
     ...(INSTANCE.ai ? ['ai'] : []),
   ],
@@ -186,14 +186,14 @@ export function getRouteTitle(rawPathname: string): RouteTitle | null {
   if (/^\/biuro\/dokumenty\/[^/]+$/.test(path)) {
     return { label: 'Szczegóły', Icon: Signature, parent: { label: 'Dokumenty do podpisu', to: '/biuro/dokumenty' } };
   }
-  if (path === '/biuro/admin/integracje/getresponse') {
-    return { label: 'GetResponse', Icon: Plug, parent: INTEGRATIONS_PARENT };
+  if (path === '/biuro/admin/integracje/newsletter') {
+    return { label: 'Newsletter', Icon: Plug, parent: INTEGRATIONS_PARENT };
   }
   if (path === '/biuro/admin/integracje/ics') {
     return { label: 'Kalendarze ICS', Icon: Calendar, parent: INTEGRATIONS_PARENT };
   }
   if (path === '/biuro/admin/integracje/ai') {
-    return { label: 'AI (Claude)', Icon: Sparkles, parent: INTEGRATIONS_PARENT };
+    return { label: 'AI', Icon: Sparkles, parent: INTEGRATIONS_PARENT };
   }
   if (path === '/biuro/admin/integracje/powiadomienia') {
     return { label: 'Powiadomienia', Icon: Bell, parent: INTEGRATIONS_PARENT };

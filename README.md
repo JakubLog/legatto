@@ -49,7 +49,8 @@ Kod, `vercel.json` i migracje są wspólne; dane posła są tylko w bazie (`app_
 4. **Supabase - schemat i funkcje** - `supabase link --project-ref <ref>`, `supabase db push --linked` (migracje,
    buckety storage, RPC); okręg inny niż 35: `supabase db query --linked -f scripts/districts/out/okreg-<nr>-seed.sql`
    (na pustej bazie); `supabase functions deploy` (wszystkie Edge Functions; `db push` ich nie wdraża). Instancja sprzed
-   usunięcia `ai-proxy`: `supabase functions delete ai-proxy` (doctor zgłasza ją jako FAIL).
+   usunięcia `ai-proxy` / `getresponse-proxy`: `supabase functions delete ai-proxy` / `getresponse-proxy` (doctor
+   zgłasza je jako FAIL).
 5. **Vercel** - nowy projekt z tego repo, zmienne z `.env.example` (sekcje VITE_ i Vercel Functions, w tym
    `VITE_SUPABASE_URL` - z niego build generuje CSP instancji, i `VITE_APP_TITLE`), domena. `OAUTH_ISSUER` jest
    opcjonalny (domyślnie `https://$VERCEL_PROJECT_PRODUCTION_URL`), ale **wymagany**, gdy projekt ma kilka domen
@@ -58,10 +59,12 @@ Kod, `vercel.json` i migracje są wspólne; dane posła są tylko w bazie (`app_
    **Dodatki instancji** ustawia operator w env, nie panel (opis zmiennych: `.env.example`): `INSTANCE_AI=on|off`
    (PoliAI, raporty AI, OCR), `INSTANCE_MCP=on|off` (serwer MCP i OAuth dla Claude, niezależnie od AI),
    `INSTANCE_EMAIL=on|off` (e-maile powiadomień przez Resend) - brak wartości = `off`; `INSTANCE_PUSH`,
-   `INSTANCE_GETRESPONSE`, `INSTANCE_ICS` (brak = `on` na Vercelu) i `ICS_ALLOWED_HOSTS` (lista hostów kalendarzy ICS,
-   brak = bez ograniczenia). Flagi czyta serwer i build frontendu, więc zmiana wymaga ponownego wdrożenia. Opcjonalnie
-   klucz i modele AI operatora (`AI_API_KEY`, `AI_MODEL`, `AI_FAST_MODEL`) - mają pierwszeństwo przed Integracje → AI;
-   z `AI_API_KEY` model wybiera tylko operator (`AI_MODEL` albo domyślny), nie panel.
+   `INSTANCE_NEWSLETTER`, `INSTANCE_ICS` (brak = `on` na Vercelu) i `ICS_ALLOWED_HOSTS` (lista hostów kalendarzy ICS,
+   brak = bez ograniczenia). `AI_PROVIDERS` / `NEWSLETTER_PROVIDERS` zawężają dostawców do wyboru w panelu (brak =
+   wszyscy). Flagi czyta serwer i build frontendu, więc zmiana wymaga ponownego wdrożenia. Opcjonalnie dostawca,
+   klucz i modele AI operatora (`AI_PROVIDER`, `AI_API_KEY`, `AI_MODEL`, `AI_FAST_MODEL`) - mają pierwszeństwo przed
+   Integracje → AI; z `AI_API_KEY` dostawcę i model wybiera tylko operator, nie panel. **Aktualizacja z
+   `INSTANCE_GETRESPONSE`:** zmienna nazywa się teraz `INSTANCE_NEWSLETTER` - przenieś wartość przed wdrożeniem.
 6. **Kontrola** - `SUPABASE_ACCESS_TOKEN=sbp_... node scripts/instances/doctor.mjs <domena> <ref> --ai=on|off --mcp=on|off`
    (tylko odczyt; kod wyjścia 1 przy FAIL). Uruchamiaj po każdym wdrożeniu: sprawdza m.in. rejestrację, Auth, SMTP,
    region UE, sekrety, `verify_jwt`, powierzchnię `anon`, CSP z refem tej instancji, issuer OAuth, crony
@@ -73,8 +76,9 @@ Kod, `vercel.json` i migracje są wspólne; dane posła są tylko w bazie (`app_
 8. **Dane posła** - panel `/biuro/admin/strona-główna` (imię i nazwisko, forma Poseł/Posłanka, okręg, zdjęcie, treść
    strony; zdjęcie trafia do bucketu `site-assets`). Z tych danych korzystają też portal, wydruki, 2FA, PoliAI, MCP
    i newsletter. Wszystkie dane posła wprowadza się w panelu; repozytorium nie zawiera danych żadnej instancji.
-9. **Ustawienia w panelu** - limit budżetu (Budżet → Ustaw limit), klucz AI (Integracje → AI; przy `INSTANCE_AI=on`
-   i bez `AI_API_KEY`), GetResponse (nadawca), Resend (przy `INSTANCE_EMAIL=on`), stałe newslettera (stopka, e-mail,
+9. **Ustawienia w panelu** - limit budżetu (Budżet → Ustaw limit), dostawca i klucz AI (Integracje → AI: Anthropic
+   albo Mistral; przy `INSTANCE_AI=on` i bez `AI_API_KEY`), dostawca newslettera (Integracje → Newsletter: GetResponse
+   albo Resend, klucz i nadawca), Resend powiadomień (przy `INSTANCE_EMAIL=on`), stałe newslettera (stopka, e-mail,
    polityka prywatności, region), ICS, biura, podział obowiązków.
 
 **Ręcznie (poza skryptami):**
@@ -100,8 +104,9 @@ Ten sam kod działa też na VPS biura (infrastruktura: repo `legatto-infra`, kt�
 Tryb włącza `LEGATTO_TARGET=selfhost` w env kontenera: SPA czyta konfigurację z `/runtime-config.js` (adres Supabase
 = origin strony, klucze publiczne, tytuł `APP_TITLE`, flagi), a `server/` uruchamia `api/**` z regułami `vercel.json`
 (`:3000` publicznie przez Caddy, `:3001` wewnętrznie: `/healthz`, hook maili Auth). Na VPS `INSTANCE_PUSH`,
-`INSTANCE_GETRESPONSE` i `INSTANCE_ICS` są domyślnie `off` (opt-in admina biura), a brak `ICS_ALLOWED_HOSTS` oznacza
-brak dozwolonych hostów - lista musi odpowiadać allowliście egress biura. Maile Auth wysyła Send Email Hook aplikacji
+`INSTANCE_NEWSLETTER` i `INSTANCE_ICS` są domyślnie `off` (opt-in admina biura), a brak `ICS_ALLOWED_HOSTS`,
+`AI_PROVIDERS` albo `NEWSLETTER_PROVIDERS` oznacza brak dozwolonych hostów / dostawców - listy ustawia konsola biura
+zgodnie z allowlistą egress. Maile Auth wysyła Send Email Hook aplikacji
 (`server/auth-email-hook.ts`), pierwszego Posła zakłada `node /app/server/first-posel.mjs --email … --name …
 --delivery email|link` w kontenerze `app`.
 

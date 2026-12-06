@@ -16,7 +16,13 @@ import {
 import { Button } from '@/components/ui/button';
 import { useAuth } from '@/contexts/AuthContext';
 import { canWrite, isAdmin } from '@/lib/permissions';
-import { useGRNewsletters, useGRStatus } from '@/hooks/useGetResponse';
+import {
+  isNewsletterSetupError,
+  newsletterErrorCode,
+  newsletterProviderLabel,
+  useNewsletterHistory,
+  useNewsletterStatus,
+} from '@/hooks/useNewsletter';
 import { useIsMobile } from '@/hooks/useIsMobile';
 import { useMpForms } from '@/hooks/useMpForms';
 import {
@@ -40,8 +46,11 @@ export function KampanieView({ renderHeader }: Props) {
   const isMobile = useIsMobile();
   const mp = useMpForms();
 
-  const statusQ = useGRStatus(true);
-  const newslettersQ = useGRNewsletters(statusQ.data?.ok === true);
+  const statusQ = useNewsletterStatus(true);
+  const provider = statusQ.data?.provider ?? null;
+  const providerLabel = newsletterProviderLabel(provider);
+  const connected = statusQ.data?.ok === true;
+  const historyQ = useNewsletterHistory(connected);
   const issuesQ = useNewsletterIssues(writer);
 
   const [editorOpen, setEditorOpen] = useState(false);
@@ -50,10 +59,13 @@ export function KampanieView({ renderHeader }: Props) {
   const [duplicatingId, setDuplicatingId] = useState<string | null>(null);
   const [confirmReplace, setConfirmReplace] = useState<NewsletterIssueSummary | null>(null);
 
-  const issuesByGrId = useMemo(
+  /** Wydania z aplikacji po `${provider}:${provider_newsletter_id}` - wersja online i duplikowanie. */
+  const issuesByKey = useMemo(
     () =>
       Object.fromEntries(
-        (issuesQ.data ?? []).filter((i) => i.gr_newsletter_id).map((i) => [i.gr_newsletter_id as string, i]),
+        (issuesQ.data ?? [])
+          .filter((i) => i.provider && i.provider_newsletter_id)
+          .map((i) => [`${i.provider}:${i.provider_newsletter_id}`, i]),
       ),
     [issuesQ.data],
   );
@@ -85,14 +97,10 @@ export function KampanieView({ renderHeader }: Props) {
     else void duplicate(issue);
   };
 
-  const isUnconfigured =
-    statusQ.error?.message?.includes('GR_NOT_CONFIGURED') ||
-    (statusQ.error as Error & { code?: string })?.code === 'GR_NOT_CONFIGURED' ||
-    statusQ.error?.message?.includes('nie jest skonfigurowany');
-
-  // Brak konfiguracji - empty state z linkiem do admin panelu
-  if (statusQ.isError && isUnconfigured) {
+  // Brak konfiguracji (klucz, dostawca niedostępny na instancji) - empty state z linkiem do panelu.
+  if (statusQ.isError && isNewsletterSetupError(statusQ.error)) {
     const isPosel = isAdmin(profile?.role);
+    const unavailable = newsletterErrorCode(statusQ.error) === 'NEWSLETTER_PROVIDER_UNAVAILABLE';
     return (
       <>
         {renderHeader()}
@@ -101,20 +109,26 @@ export function KampanieView({ renderHeader }: Props) {
             <AlertTriangle className="h-5 w-5" />
           </div>
           <div className="max-w-md space-y-1">
-            <p className="text-base font-medium">Integracja GetResponse nie jest skonfigurowana</p>
+            <p className="text-base font-medium">
+              {unavailable
+                ? 'Wybrany dostawca newslettera jest niedostępny na tej instancji'
+                : 'Newsletter nie jest skonfigurowany'}
+            </p>
             <p className="text-sm text-muted-foreground">
               {isMobile
-                ? 'Integrację GetResponse można skonfigurować na komputerze.'
+                ? 'Newsletter można skonfigurować na komputerze.'
                 : isPosel
-                  ? 'Wpisz klucz API GetResponse w panelu administratora, żeby móc tworzyć i wysyłać kampanie.'
-                  : `Skontaktuj się z ${mp.instrumental} lub Administratorem - musi wpisać klucz API GetResponse w panelu administratora.`}
+                  ? unavailable
+                    ? 'Wybierz dostępnego dostawcę newslettera w Integracje → Newsletter.'
+                    : 'Wpisz klucz API dostawcy newslettera w Integracje → Newsletter, żeby móc tworzyć i wysyłać kampanie.'
+                  : `Skontaktuj się z ${mp.instrumental} lub Administratorem - musi skonfigurować newsletter w Integracje → Newsletter.`}
             </p>
           </div>
           {isPosel && (
             <Button asChild className="max-md:hidden">
-              <Link to="/biuro/admin/integracje/getresponse">
+              <Link to="/biuro/admin/integracje/newsletter">
                 <Mail />
-                Konfiguruj GetResponse
+                Konfiguruj newsletter
               </Link>
             </Button>
           )}
@@ -123,8 +137,8 @@ export function KampanieView({ renderHeader }: Props) {
     );
   }
 
-  // Inny blad polaczenia
-  if (statusQ.isError && !isUnconfigured) {
+  // Inny błąd połączenia (także odrzucony klucz: check_status z ok=false)
+  if (statusQ.isError || statusQ.data?.ok === false) {
     return (
       <>
         {renderHeader()}
@@ -133,8 +147,8 @@ export function KampanieView({ renderHeader }: Props) {
             <WifiOff className="h-5 w-5" />
           </div>
           <div className="max-w-md space-y-1">
-            <p className="font-medium">Błąd połączenia z GetResponse</p>
-            <p className="break-words text-sm text-muted-foreground">{statusQ.error?.message}</p>
+            <p className="font-medium">Błąd połączenia z {provider ? providerLabel : 'dostawcą newslettera'}</p>
+            <p className="break-words text-sm text-muted-foreground">{statusQ.data?.error ?? statusQ.error?.message}</p>
           </div>
           <Button size="sm" variant="outline" onClick={() => statusQ.refetch()}>
             <RefreshCcw />
@@ -149,7 +163,7 @@ export function KampanieView({ renderHeader }: Props) {
     <>
       {renderHeader(
         writer && (
-          <Button className="max-md:hidden" onClick={openNew} disabled={statusQ.data?.ok !== true}>
+          <Button className="max-md:hidden" onClick={openNew} disabled={!connected}>
             <Plus />
             Nowa kampania
           </Button>
@@ -157,17 +171,18 @@ export function KampanieView({ renderHeader }: Props) {
       )}
 
       <p className="text-[13px] text-muted-foreground">
-        Historia wysyłek z GetResponse.{' '}
+        {provider ? `Historia wysyłek z ${providerLabel}.` : 'Historia wysyłek.'}{' '}
         {writer && !isMobile && 'Wydania wysłane z aplikacji mają wersję online i można je zduplikować jako punkt wyjścia.'}
       </p>
 
       <CampaignsList
-        newsletters={newslettersQ.data ?? []}
-        isLoading={newslettersQ.isLoading}
-        error={newslettersQ.error}
-        onCreate={writer && !isMobile && statusQ.data?.ok === true ? openNew : undefined}
-        issuesByGrId={issuesByGrId}
-        onDuplicate={writer && !isMobile && statusQ.data?.ok === true ? requestDuplicate : undefined}
+        provider={provider}
+        newsletters={historyQ.data ?? []}
+        isLoading={statusQ.isLoading || historyQ.isLoading}
+        error={historyQ.error}
+        onCreate={writer && !isMobile && connected ? openNew : undefined}
+        issuesByKey={issuesByKey}
+        onDuplicate={writer && !isMobile && connected ? requestDuplicate : undefined}
         duplicatingId={duplicatingId}
         readOnly={isMobile}
       />

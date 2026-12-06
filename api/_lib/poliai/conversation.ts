@@ -1,4 +1,5 @@
-// Historia rozmowy PoliAI w formacie Anthropic Messages. Klient trzyma ja w pamieci i odsyla
+// Historia rozmowy PoliAI w formacie Anthropic Messages - format wewnetrzny dla kazdego dostawcy AI
+// (adaptery w providers/ tlumacza go na API dostawcy). Klient trzyma ja w pamieci i odsyla
 // przy kazdym zadaniu (serwer jest bezstanowy). Walidacja zodem odrzuca nieznane pola
 // (np. cache_control), bloki thinking przechodza bez zmian (podpis musi sie zgadzac).
 // Wyjatek od formatu Anthropic: blok `attachment` (zalacznik uzytkownika, wiersz w

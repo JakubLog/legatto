@@ -5,7 +5,13 @@
 //
 // Bez zależności: importuje go vite.config.ts i server/.
 
-import { deploymentTarget, icsAllowedHosts, instanceFlags } from '../api/_lib/instance.js';
+import {
+  allowedAiProviders,
+  allowedNewsletterProviders,
+  deploymentTarget,
+  icsAllowedHosts,
+  instanceFlags,
+} from '../api/_lib/instance.js';
 import type { RuntimeConfig, Surface } from '../src/lib/runtime-config-types.js';
 
 type Env = Record<string, string | undefined>;
@@ -71,6 +77,8 @@ export function buildRuntimeConfig(env: Env, request: RuntimeConfigRequest): Run
     appTitle: appTitle(env),
     instance: instanceFlags(env),
     icsAllowedHosts: icsAllowedHosts(env),
+    aiProviders: allowedAiProviders(env),
+    newsletterProviders: allowedNewsletterProviders(env),
     surface: selfhost ? (request.surface ?? null) : null,
     adminOrigin: adminRaw ? parsePublicOrigin(adminRaw, 'ADMIN_ORIGIN') : null,
   };

@@ -233,15 +233,10 @@ export type BulkContactPatch = Partial<
   Pick<ContactInput, 'newsletter_consent' | 'function' | 'miejscowosc' | 'postal_code' | 'street'>
 >;
 
-/** Kontakt, któremu masowa edycja zmieniła zgodę na newsletter - do synchronizacji z GetResponse. */
-export type ConsentChangedContact = Pick<
-  Contact,
-  'id' | 'first_name' | 'last_name' | 'email' | 'gr_contact_id'
->;
-
 export interface BulkEditContactsResult {
   updated: number;
-  consentChanged: ConsentChangedContact[];
+  /** Kontakty, którym masowa edycja zmieniła zgodę na newsletter - do synchronizacji z dostawcą. */
+  consentChangedIds: string[];
   /** Kontakty pominięte przy nadawaniu zgody, bo nie mają adresu e-mail (jak w formularzu). */
   skippedNoEmail: number;
 }
@@ -250,7 +245,7 @@ export function useBulkEditContacts() {
   const qc = useQueryClient();
   return useMutation<BulkEditContactsResult, Error, { ids: string[]; patch: BulkContactPatch }>({
     mutationFn: async ({ ids, patch }) => {
-      const empty: BulkEditContactsResult = { updated: 0, consentChanged: [], skippedNoEmail: 0 };
+      const empty: BulkEditContactsResult = { updated: 0, consentChangedIds: [], skippedNoEmail: 0 };
       if (ids.length === 0) return empty;
       const { newsletter_consent: consent, ...rest } = patch;
 
@@ -262,14 +257,14 @@ export function useBulkEditContacts() {
       }
       if (consent === undefined) return { ...empty, updated: ids.length };
 
-      const rows: (ConsentChangedContact & { newsletter_consent: boolean })[] = [];
+      const rows: Pick<Contact, 'id' | 'email' | 'newsletter_consent'>[] = [];
       for (const part of chunk(ids)) {
         const { data, error: readError } = await supabase
           .from('contacts')
-          .select('id, first_name, last_name, email, gr_contact_id, newsletter_consent')
+          .select('id, email, newsletter_consent')
           .in('id', part);
         if (readError) throw readError;
-        rows.push(...((data ?? []) as (ConsentChangedContact & { newsletter_consent: boolean })[]));
+        rows.push(...(data ?? []));
       }
       // Zgoda wymaga e-maila (ta sama reguła co w ContactFormDialog); cofnięcie zgody - zawsze.
       const eligible = consent ? rows.filter((r) => r.email?.trim()) : rows;
@@ -283,15 +278,7 @@ export function useBulkEditContacts() {
       }
       return {
         updated: Object.keys(rest).length > 0 ? ids.length : eligibleIds.length,
-        consentChanged: eligible
-          .filter((r) => r.newsletter_consent !== consent)
-          .map(({ id, first_name, last_name, email, gr_contact_id }) => ({
-            id,
-            first_name,
-            last_name,
-            email,
-            gr_contact_id,
-          })),
+        consentChangedIds: eligible.filter((r) => r.newsletter_consent !== consent).map((r) => r.id),
         skippedNoEmail: rows.length - eligible.length,
       };
     },

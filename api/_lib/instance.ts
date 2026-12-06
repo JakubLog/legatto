@@ -4,18 +4,18 @@
 // LEGATTO_TARGET=selfhost  - instancja na serwerze biura (obraz app, server/); inaczej Vercel.
 //
 // Flagi (on|off):
-// INSTANCE_AI          - PoliAI, raporty AI budzetu, OCR zalacznikow (api.anthropic.com).
+// INSTANCE_AI          - PoliAI, raporty AI budzetu, OCR zalacznikow (dostawca z AI_PROVIDERS).
 // INSTANCE_MCP         - serwer MCP i OAuth dla klientow MCP (/api/mcp, /api/oauth/*,
 //                        /.well-known/oauth-authorization-server). Niezalezne od INSTANCE_AI:
 //                        na VPS MCP dziala tylko w tailnecie, bez AI na serwerze.
 // INSTANCE_EMAIL       - wysylka e-maili powiadomien (Resend). Maile Auth (zaproszenia, reset hasla)
 //                        nie zaleza od tej flagi.
 // INSTANCE_PUSH        - web push (uslugi push przegladarek).
-// INSTANCE_GETRESPONSE - integracja GetResponse (newsletter, sygnal w briefingu).
+// INSTANCE_NEWSLETTER  - integracja newslettera (dostawca z NEWSLETTER_PROVIDERS, sygnal w briefingu).
 // INSTANCE_ICS         - synchronizacja kalendarzy ICS; na VPS tylko hosty z ICS_ALLOWED_HOSTS.
 //
 // Brak wartosci = domyslna dla celu wdrozenia (tabela DEFAULTS): AI, MCP i e-mail sa zawsze
-// wylaczone (fail-closed, blad w logu - dodatki wlacza operator), push/GetResponse/ICS na Vercelu
+// wylaczone (fail-closed, blad w logu - dodatki wlacza operator), push/newsletter/ICS na Vercelu
 // dzialaja jak dotad, na VPS sa opt-in (egress tylko po wlaczeniu funkcji przez admina biura).
 // Niepoprawna wartosc = off i blad w logu.
 //
@@ -23,10 +23,22 @@
 // i serwer deweloperski), wiec frontend i serwer biora flagi z tych samych zmiennych.
 // Bez zaleznosci i bez importow z api/ - importuje go tez vite.config.ts.
 //
-// Klucz i modele AI operatora (opcjonalne, pierwszenstwo przed Integracje -> AI):
-// AI_API_KEY, AI_MODEL, AI_FAST_MODEL.
+// Dostawcy dostepni w panelu (lista po przecinku; Vercel bez zmiennej = wszyscy, VPS bez zmiennej =
+// zaden - egress biura przepuszcza tylko hosty dostawcow zatwierdzonych w konsoli):
+// AI_PROVIDERS (anthropic, mistral), NEWSLETTER_PROVIDERS (getresponse, resend).
+//
+// Dostawca, klucz i modele AI operatora (opcjonalne, pierwszenstwo przed Integracje -> AI):
+// AI_PROVIDER (domyslnie anthropic), AI_API_KEY, AI_MODEL, AI_FAST_MODEL.
 
 import type { InstanceFlags } from '../../src/lib/runtime-config-types.js';
+import {
+  AI_PROVIDERS,
+  DEFAULT_AI_PROVIDER,
+  NEWSLETTER_PROVIDERS,
+  isAiProvider,
+  type AiProviderId,
+  type NewsletterProviderId,
+} from '../../src/lib/integration-providers.js';
 
 export type { InstanceFlags };
 
@@ -45,14 +57,14 @@ const VARIABLES: Record<FlagName, string> = {
   mcp: 'INSTANCE_MCP',
   email: 'INSTANCE_EMAIL',
   push: 'INSTANCE_PUSH',
-  getresponse: 'INSTANCE_GETRESPONSE',
+  newsletter: 'INSTANCE_NEWSLETTER',
   ics: 'INSTANCE_ICS',
 };
 
 /** Wartosc przy braku zmiennej; `null` = brak to blad konfiguracji (off + log). */
 const DEFAULTS: Record<DeploymentTarget, Record<FlagName, boolean | null>> = {
-  vercel: { ai: null, mcp: null, email: null, push: true, getresponse: true, ics: true },
-  selfhost: { ai: null, mcp: null, email: null, push: false, getresponse: false, ics: false },
+  vercel: { ai: null, mcp: null, email: null, push: true, newsletter: true, ics: true },
+  selfhost: { ai: null, mcp: null, email: null, push: false, newsletter: false, ics: false },
 };
 
 const warned = new Set<string>();
@@ -82,7 +94,7 @@ export function instanceFlags(env: Env = process.env): InstanceFlags {
     mcp: toggle(env, 'mcp', target),
     email: toggle(env, 'email', target),
     push: toggle(env, 'push', target),
-    getresponse: toggle(env, 'getresponse', target),
+    newsletter: toggle(env, 'newsletter', target),
     ics: toggle(env, 'ics', target),
   };
 }
@@ -124,22 +136,84 @@ export function isIcsHostAllowed(rawUrl: string, env: Env = process.env): boolea
   return allowed.includes(host);
 }
 
+/**
+ * Dostawcy z listy operatora (`name`, po przecinku). Vercel bez zmiennej = caly katalog; VPS bez
+ * zmiennej = pusta lista. Nieznane nazwy sa pomijane z bledem w logu.
+ */
+function providerList<T extends string>(env: Env, name: string, known: readonly T[]): T[] {
+  const raw = env[name];
+  if (raw === undefined && deploymentTarget(env) === 'vercel') return [...known];
+  const out: T[] = [];
+  for (const part of (raw ?? '').split(',')) {
+    const id = part.trim().toLowerCase();
+    if (!id) continue;
+    if (!(known as readonly string[]).includes(id)) {
+      warnOnce(`${name}:${id}`, `${name}: pomijam nieznanego dostawce ${JSON.stringify(id)}.`);
+      continue;
+    }
+    if (!out.includes(id as T)) out.push(id as T);
+  }
+  return out;
+}
+
+/** Dostawcy AI dostepni na instancji (AI_PROVIDERS), w kolejnosci katalogu albo listy operatora. */
+export function allowedAiProviders(env: Env = process.env): AiProviderId[] {
+  return providerList(env, 'AI_PROVIDERS', AI_PROVIDERS);
+}
+
+/** Dostawcy newslettera dostepni na instancji (NEWSLETTER_PROVIDERS). */
+export function allowedNewsletterProviders(env: Env = process.env): NewsletterProviderId[] {
+  return providerList(env, 'NEWSLETTER_PROVIDERS', NEWSLETTER_PROVIDERS);
+}
+
 export interface OperatorAi {
+  /** Dostawca operatora; null = bez klucza operatora (dostawca z panelu). */
+  provider: AiProviderId | null;
   apiKey: string | null;
+  /** AI_MODEL / AI_FAST_MODEL; bez klucza operatora dotycza tylko dostawcy `modelProvider`. */
   model: string | null;
   fastModel: string | null;
+  /** Dostawca, do ktorego naleza modele operatora: AI_PROVIDER albo domyslny (anthropic). */
+  modelProvider: AiProviderId;
+  /**
+   * Konfiguracja operatora niepoprawna (AI_PROVIDER spoza katalogu albo spoza AI_PROVIDERS):
+   * AI jest wtedy nieskonfigurowane - bez cichego przejscia na klucz z panelu u innego dostawcy.
+   */
+  misconfigured: boolean;
 }
 
 function optional(env: Env, name: string): string | null {
   return env[name]?.trim() || null;
 }
 
-/** Klucz i modele AI ustawione przez operatora w env (null = brak, uzyj ustawien z panelu / domyslnych). */
+/** Dostawca, klucz i modele AI ustawione przez operatora w env (null = brak, uzyj ustawien z panelu / domyslnych). */
 export function operatorAi(env: Env = process.env): OperatorAi {
+  const apiKey = optional(env, 'AI_API_KEY');
+  const rawProvider = optional(env, 'AI_PROVIDER')?.toLowerCase() ?? null;
+  let provider: AiProviderId | null = null;
+  let misconfigured = false;
+  if (rawProvider !== null) {
+    if (isAiProvider(rawProvider)) provider = rawProvider;
+    else {
+      warnOnce('AI_PROVIDER', `AI_PROVIDER=${JSON.stringify(rawProvider)}: nieznany dostawca AI.`);
+      misconfigured = true;
+    }
+  } else if (apiKey !== null) {
+    provider = DEFAULT_AI_PROVIDER;
+  }
+  if (provider !== null && !allowedAiProviders(env).includes(provider)) {
+    warnOnce('AI_PROVIDER:allowed', `AI_PROVIDER=${provider} spoza AI_PROVIDERS.`);
+    misconfigured = true;
+  }
+  // AI_PROVIDER bez AI_API_KEY nie zmienia dostawcy (wybiera go panel); wskazuje tylko, do ktorego
+  // dostawcy naleza AI_MODEL / AI_FAST_MODEL.
   return {
-    apiKey: optional(env, 'AI_API_KEY'),
+    provider: apiKey !== null ? provider : null,
+    apiKey,
     model: optional(env, 'AI_MODEL'),
     fastModel: optional(env, 'AI_FAST_MODEL'),
+    modelProvider: provider ?? DEFAULT_AI_PROVIDER,
+    misconfigured: apiKey !== null && misconfigured,
   };
 }
 

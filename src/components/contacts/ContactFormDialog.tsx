@@ -2,6 +2,7 @@ import { useEffect, type ReactNode } from 'react';
 import { useForm } from 'react-hook-form';
 import { zodFormResolver } from '@/lib/zodForm';
 import { z } from 'zod';
+import { useQueryClient } from '@tanstack/react-query';
 import { Loader2, Mail } from 'lucide-react';
 import { toast } from 'sonner';
 
@@ -30,7 +31,13 @@ import { CONTACT_TYPES, CONTACT_TYPE_LABELS } from '@/lib/contacts';
 import { usePowiaty } from '@/hooks/usePowiaty';
 import { useGminy } from '@/hooks/useGminy';
 import { useCreateContact, useUpdateContact, type ContactInput } from '@/hooks/useContacts';
-import { useGRSyncContact, useGRUnsyncContact } from '@/hooks/useGetResponse';
+import {
+  cachedNewsletterProvider,
+  isNewsletterNotConfigured,
+  newsletterProviderLabel,
+  useNewsletterSyncContact,
+  useNewsletterUnsyncContact,
+} from '@/hooks/useNewsletter';
 import type { ContactType, ContactWithRelations } from '@/integrations/supabase/types';
 import { cn } from '@/lib/utils';
 
@@ -63,8 +70,9 @@ export function ContactFormDialog({ open, onOpenChange, contact, onCreated }: Pr
   const { data: powiaty } = usePowiaty();
   const createMut = useCreateContact();
   const updateMut = useUpdateContact();
-  const syncMut = useGRSyncContact();
-  const unsyncMut = useGRUnsyncContact();
+  const qc = useQueryClient();
+  const syncMut = useNewsletterSyncContact();
+  const unsyncMut = useNewsletterUnsyncContact();
 
   const form = useForm<FormValues>({
     resolver: zodFormResolver(schema),
@@ -129,7 +137,8 @@ export function ContactFormDialog({ open, onOpenChange, contact, onCreated }: Pr
   const isEdit = Boolean(contact);
   const submitting = createMut.isPending || updateMut.isPending;
 
-  const handleGRSync = async (
+  /** Synchronizacja zgody z listą aktywnego dostawcy newslettera (proxy czyta e-mail i imię z bazy). */
+  const handleNewsletterSync = async (
     values: FormValues,
     savedContactId: string,
   ) => {
@@ -138,37 +147,36 @@ export function ContactFormDialog({ open, onOpenChange, contact, onCreated }: Pr
 
     // Edycja bez zmiany zgody — nic nie rób
     if (isEdit && prevConsent === newConsent) return;
-    // Nowy kontakt bez zgody — nic nie rób (nie ma czego usuwać z GR)
+    // Nowy kontakt bez zgody — nic nie rób (nie ma czego usuwać z listy)
     if (!isEdit && !newConsent) return;
 
+    // Nazwa dostawcy po wywołaniu: mutacja najpierw pobiera status aktywnego dostawcy.
+    const providerName = () => newsletterProviderLabel(cachedNewsletterProvider(qc));
     if (newConsent) {
-      // Zaznaczono → dodaj do GR
-      const email = values.email?.trim();
-      if (!email) {
-        toast.warning('Zgoda na newsletter zapisana, ale brak adresu email — kontakt nie trafił do GetResponse.');
+      if (!values.email?.trim()) {
+        toast.warning('Zgoda na newsletter zapisana, ale brak adresu email — kontakt nie trafił na listę odbiorców.');
         return;
       }
       try {
-        await syncMut.mutateAsync({
-          contact_id: savedContactId,
-          email,
-          name: `${values.first_name.trim()} ${values.last_name.trim()}`,
-        });
-        toast.success('Kontakt dodany do listy GetResponse');
+        const r = await syncMut.mutateAsync({ contact_id: savedContactId });
+        if (r.skipped) toast.warning(`${providerName()}: kontakt pominięty`, { description: r.skipped });
+        else toast.success(`${providerName()}: kontakt dodany do listy odbiorców`);
       } catch (err) {
-        const msg = err instanceof Error ? err.message : '';
-        if (msg.includes('GR_NOT_CONFIGURED') || msg.includes('nie jest skonfigurowany')) return;
-        toast.error('Nie udało się dodać do GetResponse', { description: msg || undefined });
+        if (isNewsletterNotConfigured(err)) return;
+        toast.error(`${providerName()}: nie udało się dodać kontaktu do listy`, {
+          description: err instanceof Error ? err.message : undefined,
+        });
       }
     } else {
-      // Odznaczono → usuń z GR
       try {
-        await unsyncMut.mutateAsync({ contact_id: savedContactId });
-        toast.success('Kontakt usunięty z listy GetResponse');
+        const r = await unsyncMut.mutateAsync({ contact_id: savedContactId });
+        if (r.skipped) toast.warning(`${providerName()}: kontakt pominięty`, { description: r.skipped });
+        else toast.success(`${providerName()}: kontakt usunięty z listy odbiorców`);
       } catch (err) {
-        const msg = err instanceof Error ? err.message : '';
-        if (msg.includes('GR_NOT_CONFIGURED') || msg.includes('nie jest skonfigurowany')) return;
-        toast.error('Nie udało się usunąć z GetResponse', { description: msg || undefined });
+        if (isNewsletterNotConfigured(err)) return;
+        toast.error(`${providerName()}: nie udało się usunąć kontaktu z listy`, {
+          description: err instanceof Error ? err.message : undefined,
+        });
       }
     }
   };
@@ -205,8 +213,8 @@ export function ContactFormDialog({ open, onOpenChange, contact, onCreated }: Pr
       }
       onOpenChange(false);
 
-      // GR sync/unsync — fire-and-forget po zamknięciu dialogu
-      void handleGRSync(values, savedId);
+      // Synchronizacja zgody — fire-and-forget po zamknięciu dialogu
+      void handleNewsletterSync(values, savedId);
     } catch (err) {
       toast.error('Błąd zapisu', {
         description: err instanceof Error ? err.message : 'Nieznany błąd',
@@ -310,7 +318,7 @@ export function ContactFormDialog({ open, onOpenChange, contact, onCreated }: Pr
                   </div>
                   <p className="text-xs text-muted-foreground">
                     {hasEmail
-                      ? 'Kontakt zostanie automatycznie dodany do listy mailingowej GetResponse. Odznaczenie spowoduje usunięcie z listy.'
+                      ? 'Kontakt zostanie automatycznie dodany do listy odbiorców newslettera. Odznaczenie spowoduje usunięcie z listy.'
                       : 'Uzupełnij adres e-mail, aby móc zapisać zgodę na newsletter.'}
                   </p>
                 </div>

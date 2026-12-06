@@ -20,6 +20,7 @@ import {
 import { cn } from '@/lib/utils';
 import {
   FACT_CHECK_VERDICTS,
+  NEWSLETTER_FIRST_NAME_TOKEN,
   campaignNameFor,
   type FactCheckVerdict,
   type NewsletterTemplate,
@@ -124,12 +125,12 @@ export function BasicsFields({ form }: FieldsProps) {
         className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground hover:text-foreground"
       >
         <ChevronDown className={cn('h-3.5 w-3.5 transition-transform', advanced && 'rotate-180')} />
-        Nazwa kampanii w GetResponse
+        Nazwa wysyłki u dostawcy
       </button>
       {advanced && (
         <FormField
           error={errorOf(form, 'campaign_name')}
-          hint="Widoczna tylko w panelu GetResponse. Zostaw puste, aby użyć nazwy automatycznej."
+          hint="Widoczna tylko w panelu dostawcy newslettera. Zostaw puste, aby użyć nazwy automatycznej."
         >
           <Input {...register('campaign_name')} placeholder={autoName || 'Newsletter …'} />
         </FormField>
@@ -153,7 +154,7 @@ export function HeaderFields({ form }: FieldsProps) {
         </FormField>
         <FormField
           label="Imię odbiorcy w powitaniu"
-          hint="[[firstname]] — GetResponse wstawi imię."
+          hint={`${NEWSLETTER_FIRST_NAME_TOKEN} — dostawca newslettera wstawi imię odbiorcy.`}
           error={errorOf(form, 'header.greeting_first_token')}
         >
           <Input {...register('header.greeting_first_token')} />

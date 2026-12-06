@@ -2,7 +2,7 @@
 
 ## Supabase Edge Functions
 
-**Wspólne (`supabase/functions/_shared/auth.ts`):** funkcje działają na service_role, więc RLS (`is_aal2()` w politykach) ich nie chroni. Funkcje admina i `getresponse-proxy` po sprawdzeniu roli wymagają jawnie sesji aal2 (`isCallerAal2` → RPC `is_aal2`, błąd = odmowa, fail-closed; 403 "Wymagane uwierzytelnienie dwuskładnikowe (2FA)"), walidują `user_id` regexem `UUID_RE` i audytują przez `serviceAudit` → RPC `service_log_audit` (aktor = wywołujący; `log_audit` nie jest wykonywalne przez authenticated).
+**Wspólne (`supabase/functions/_shared/auth.ts`):** funkcje działają na service_role, więc RLS (`is_aal2()` w politykach) ich nie chroni. Funkcje admina i `newsletter-proxy` po sprawdzeniu roli wymagają jawnie sesji aal2 (`isCallerAal2` → RPC `is_aal2`, błąd = odmowa, fail-closed; 403 "Wymagane uwierzytelnienie dwuskładnikowe (2FA)"), walidują `user_id` regexem `UUID_RE` i audytują przez `serviceAudit` → RPC `service_log_audit` (aktor = wywołujący; `log_audit` nie jest wykonywalne przez authenticated).
 
 **Konto Posła (od migracji `20261110150000_edge_auth_hardening`):** konto z rolą `posel` tworzy, usuwa, (de)aktywuje, degraduje, resetuje mu 2FA, wylogowuje i wysyła mu link tylko inny **Poseł** - Administrator dostaje 403 (`isCallerPoselRole` + `POSEL_ONLY_MESSAGE` w `_shared/auth.ts`; rola wywołującego z `profiles`, bo `is_posel()` obejmuje też administratora). Ścieżkę klienta (UPDATE/INSERT `profiles` z panelu) pilnuje trigger `profiles_guard_role_active` (BEFORE INSERT/UPDATE OF role, is_active/DELETE; 42501). Ochrona ostatniego Posła (23514) liczy tylko prawdziwe konta: aktywny `posel` z `password_set = true` i zweryfikowanym faktorem TOTP (`service_other_real_posel_exists(p_exclude)`, service_role) - nieprzyjęte zaproszenie Posła się nie liczy.
 
@@ -61,6 +61,13 @@
 **Login:** konto aktywne, `password_set`, zweryfikowany TOTP, `has_privacy_pin` → `privacy_pin_attempt` (blokada PIN-u) → `auth.admin.generateLink({ type: 'magiclink' })` bez wysyłki maila; klient od razu zużywa `token_hash` w `verifyOtp` (sesja aal1, dalej kod 2FA). Audit `trusted_device.login` / `trusted_device.forget`.
 **Errors:** `{ error, code }`: 400 `bad_request`, 401 `unknown_device` / `bad_pin`, 403 `account_unavailable`, 409 `pin_not_set`, 423 `pin_locked`, 500 `server_error`.
 **Klient:** `src/lib/trustedDevice.ts` (`signInWithTrustedDevice`, `forgetRememberedProfile`).
+
+### newsletter-proxy
+**Endpoint:** `POST /functions/v1/newsletter-proxy` (zastępuje `getresponse-proxy`, ADR 029)
+**Auth:** Bearer, writer (Poseł/Administrator/Pracownik) z sesją aal2; prawdziwa wysyłka, usuwanie i test na cudzy adres tylko `can_manage_newsletters()`
+**Body:** `{ action, payload }`; akcje `check_status`, `list_lists`, `list_senders`, `list_newsletters`, `send_newsletter`, `send_test_newsletter`, `delete_newsletter`, `sync_contact`, `unsync_contact` - odpowiedzi znormalizowane, niezależne od dostawcy (opis kształtów w nagłówku funkcji)
+**Dostawca:** `app_settings.newsletter_provider` (`getresponse` domyślnie, `resend`), adaptery w katalogu funkcji; klucze `getresponse_api_key` / `newsletter_resend_api_key` (Vault). Treść maila z tokenami `{{LEGATTO_FIRST_NAME}}` / `{{LEGATTO_UNSUBSCRIBE_URL}}` podmienianymi na tagi dostawcy; wysyłka bez tokenu wypisu = 422. Wysłane wydanie: `newsletter_issues.provider` + `provider_newsletter_id`.
+**Błędy:** 404 `NEWSLETTER_DISABLED` (`INSTANCE_NEWSLETTER=off`), 409 `NEWSLETTER_PROVIDER_UNAVAILABLE` (dostawca spoza `NEWSLETTER_PROVIDERS`), 409 `NEWSLETTER_NOT_CONFIGURED` (brak klucza)
 
 ### admin-delete-user
 **Endpoint:** `POST /functions/v1/admin-delete-user`
@@ -208,8 +215,9 @@
 - `/api/notifications` - powiadomienia e-mail (Resend) i web push: `status`, `test`, `admin_status`, `admin_save` (sesja aal2), `dispatch` (token z `notification_server_config`, wołane przez pg_net). Opis: [features/powiadomienia.md](../features/powiadomienia.md).
 - `api/_lib/jwt.ts` - `isAal2Session(jwt, userId)`: odczyt claimu `aal` (i zgodności `sub`) z JWT; wołać wyłącznie po `auth.getUser(jwt)`, który waliduje podpis.
 - `api/_lib/safe-fetch.ts` - `safeFetch(url, opts)`: ochrona SSRF - tylko http/https, blokada adresów loopback/prywatnych/link-local/zastrzeżonych/metadanych chmury (IPv4, IPv6, IPv4 osadzone w IPv6), walidacja w `lookup` gniazda (połączenie przypięte do zwalidowanego adresu, brak DNS rebinding), ponowna walidacja każdego redirectu, limit czasu i rozmiaru (ICS: 5 MB).
-- `/api/poliai` - PoliAI (strumień SSE) oraz operacje `?op=attachment` (przygotowanie załącznika), `?op=budget-report` (raport AI budżetu za miesiąc: body `{month}`, odpowiedź `{report}`, kody `AI_NOT_CONFIGURED` 409, `BUDGET_REPORT_EMPTY` 422, `BUDGET_REPORT_LIMIT` 429, `BUDGET_REPORT_INVALID` 502; `api/_lib/poliai/budget-report.ts`) i `?op=connection` (Poseł/Administrator: `GET /v1/models` Anthropic; `{ ok: true, model, model_available, models[], operator_managed: {key, model} }` albo HTTP 200 `{ ok: false, status, code, error, operator_managed }` z kodami `AI_NOT_CONFIGURED`, `AI_KEY_INVALID`, `AI_KEY_FORBIDDEN`, `AI_NO_CREDITS`, `AI_RATE_LIMIT`, `AI_UPSTREAM`; dawniej Edge `ai-proxy`, usunięta).
-- **Bramki AI i MCP (ADR 028):** przy `INSTANCE_AI` innym niż `on` `/api/poliai` zwraca 404 `{ error, code: 'AI_DISABLED' }` przed sesją, bazą i sekretami (`rejectIfAiDisabled` z `api/_lib/instance.ts`; druga linia: `requireAiSettings`); przy `INSTANCE_MCP` innym niż `on` `/api/mcp`, `/api/oauth/*` i discovery zwracają 404 `MCP_DISABLED` (`rejectIfMcpDisabled`). Klucz i modele: `AI_API_KEY` / `AI_MODEL` / `AI_FAST_MODEL` z env mają pierwszeństwo przed Vault (`anthropic_api_key`) i `app_settings.ai_model`; przy `AI_API_KEY` bez `AI_MODEL` model jest domyślny (panel go nie zmienia - koszt operatora); domyślnie `claude-sonnet-4-6` / `claude-haiku-5-5`.
+- `/api/poliai` - PoliAI (strumień SSE) oraz operacje `?op=attachment` (przygotowanie załącznika), `?op=budget-report` (raport AI budżetu za miesiąc: body `{month}`, odpowiedź `{report}`, kody `AI_NOT_CONFIGURED` 409, `BUDGET_REPORT_EMPTY` 422, `BUDGET_REPORT_LIMIT` 429, `BUDGET_REPORT_INVALID` 502; `api/_lib/poliai/budget-report.ts`) i `?op=connection` (Poseł/Administrator: lista modeli aktywnego dostawcy; `{ ok: true, provider, model, model_available, models[], operator_managed: {provider, key, model} }` albo HTTP 200 `{ ok: false, provider, status, code, error, operator_managed }` z kodami `AI_NOT_CONFIGURED`, `AI_PROVIDER_UNAVAILABLE`, `AI_KEY_INVALID`, `AI_KEY_FORBIDDEN`, `AI_NO_CREDITS`, `AI_MODEL_NOT_FOUND`, `AI_RATE_LIMIT`, `AI_UPSTREAM`; dawniej Edge `ai-proxy`, usunięta).
+- **Dostawca AI (ADR 029):** `app_settings.ai_provider` (`anthropic` domyślnie, `mistral`) i klucz dostawcy z Vault (`anthropic_api_key` / `mistral_api_key`); dostawca spoza `AI_PROVIDERS` = 409 `AI_PROVIDER_UNAVAILABLE`. Adaptery w `api/_lib/poliai/providers/` (Anthropic natywnie, Mistral przez OpenAI Chat Completions); format rozmów i zdarzeń SSE wspólny.
+- **Bramki AI i MCP (ADR 028):** przy `INSTANCE_AI` innym niż `on` `/api/poliai` zwraca 404 `{ error, code: 'AI_DISABLED' }` przed sesją, bazą i sekretami (`rejectIfAiDisabled` z `api/_lib/instance.ts`; druga linia: `requireAiSettings`); przy `INSTANCE_MCP` innym niż `on` `/api/mcp`, `/api/oauth/*` i discovery zwracają 404 `MCP_DISABLED` (`rejectIfMcpDisabled`). Dostawca, klucz i modele operatora: `AI_PROVIDER` (domyślnie anthropic) / `AI_API_KEY` / `AI_MODEL` / `AI_FAST_MODEL` z env mają pierwszeństwo przed panelem (`ai_provider`, Vault, `ai_model`); przy `AI_API_KEY` bez `AI_MODEL` model jest domyślny dla dostawcy (panel go nie zmienia - koszt operatora); `AI_PROVIDER` nieznany albo spoza `AI_PROVIDERS` przy kluczu operatora = AI nieskonfigurowane (bez przejścia na klucz z panelu).
 
 ## React Query - query keys
 
@@ -282,7 +290,7 @@
 | `useMarkInterpellationSent()` | potwierdzenie wysłania zaakceptowanej interpelacji | `src/hooks/useInterpellations.ts` |
 | `useDeleteInterpellation()` | mutation delete (Poseł/Administrator) | `src/hooks/useInterpellations.ts` |
 | `useAiConnection()` | `POST /api/poliai?op=connection`: weryfikacja klucza + lista modeli + `operator_managed` (Poseł/Administrator) | `src/hooks/useAi.ts` |
-| `useAiSettings()` / `useUpdateAiSettings()` | model AI w `app_settings` (Poseł; pomijany przy kluczu albo modelu operatora); klucz API zapisywany przez `saveSecretSetting('anthropic_api_key', …)` (formularz ukryty przy `AI_API_KEY` operatora) | `src/hooks/useAi.ts` |
+| `useAiSettings()` / `useUpdateAiSettings()` | dostawca (`ai_provider`) i model AI w `app_settings` (Poseł; pomijane przy kluczu operatora; zmiana dostawcy czyści model); klucz API dostawcy przez `saveSecretSetting(AI_PROVIDER_SECRET[provider], …)` (formularz ukryty przy `AI_API_KEY` operatora) | `src/hooks/useAi.ts` |
 | `useSubmitInterpellation()` / `useResubmitInterpellation()` | ręczne wgranie interpelacji / poprawki po uwagach (Pracownik, `POST /api/integracje?op=interpellation_submit|interpellation_resubmit`) | `src/hooks/useInterpellations.ts` |
 | `useSecretSettingsStatus()` / `saveSecretSetting(key, value)` | status kluczy API (`get_secret_settings_status`: `configured` + końcówka) / zapis (`set_secret_setting`; pusty = usunięcie). Klucze nigdy nie trafiają do przeglądarki | `src/hooks/useSecretSettings.ts` |
 | `useSetPrivacyPin()` / `useVerifyPrivacyPin()` / `useClearPrivacyPin()` | RPC PIN-u trybu prywatnego (zmiana i wyłączenie wymagają obecnego PIN-u; `PrivacyPinLockedError` przy blokadzie) | `src/hooks/usePrivacyPin.ts` |
@@ -309,7 +317,7 @@
 pnpm dlx supabase link --project-ref <ref>
 pnpm dlx supabase functions deploy admin-create-user
 pnpm dlx supabase functions deploy admin-delete-user
-pnpm dlx supabase functions deploy getresponse-proxy
+pnpm dlx supabase functions deploy newsletter-proxy
 pnpm dlx supabase secrets set ALLOWED_ORIGINS=https://<domena instancji> AUTH_REDIRECT_URL=https://<domena instancji>/login
 pnpm dlx supabase secrets set TURNSTILE_SECRET=<secret z Cloudflare Turnstile>
 # ALLOWED_ORIGINS = origin instancji (CORS wszystkich funkcji z _shared/cors.ts)

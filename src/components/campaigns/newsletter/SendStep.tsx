@@ -4,6 +4,8 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { SearchSelect } from '@/components/ui/search-select';
 import { cn } from '@/lib/utils';
+import { NEWSLETTER_PROVIDER_LABELS, type NewsletterProviderId } from '@/lib/integration-providers';
+import type { NewsletterList, NewsletterSender } from '@/hooks/useNewsletter';
 import type { PreviewBlockKey } from '@/lib/newsletter/render';
 import type { NewsletterTemplate } from '@/lib/newsletter/types';
 
@@ -63,14 +65,18 @@ function buildChecklist(t: NewsletterTemplate, testSentTo: string | null): Check
 interface Props {
   values: NewsletterTemplate;
   onFix: (key: PreviewBlockKey) => void;
+  /** Aktywny dostawca newslettera (null = jeszcze nieznany). */
+  provider: NewsletterProviderId | null;
   selectedListId: string;
   onListChange: (id: string) => void;
-  selectedFromFieldId: string;
-  onFromFieldChange: (id: string) => void;
-  campaigns: Array<{ campaignId: string; name: string }>;
-  campaignsLoading: boolean;
-  fromFields: Array<{ fromFieldId: string; name: string; email: string }>;
-  fromFieldsLoading: boolean;
+  selectedSenderId: string;
+  onSenderChange: (id: string) => void;
+  /** Listy GetResponse albo segmenty Resend. */
+  lists: NewsletterList[];
+  listsLoading: boolean;
+  /** Nadawcy GetResponse; pusta lista = nadawca z ustawień dostawcy (Resend), bez wyboru. */
+  senders: NewsletterSender[];
+  sendersLoading: boolean;
   campaignName: string;
   consentCount: number | null;
   testEmail: string;
@@ -83,14 +89,15 @@ interface Props {
 export function SendStep({
   values,
   onFix,
+  provider,
   selectedListId,
   onListChange,
-  selectedFromFieldId,
-  onFromFieldChange,
-  campaigns,
-  campaignsLoading,
-  fromFields,
-  fromFieldsLoading,
+  selectedSenderId,
+  onSenderChange,
+  lists,
+  listsLoading,
+  senders,
+  sendersLoading,
   campaignName,
   consentCount,
   testEmail,
@@ -101,6 +108,9 @@ export function SendStep({
 }: Props) {
   const checklist = buildChecklist(values, testSentTo);
   const warnings = checklist.filter((c) => !c.ok).length;
+  const providerName = provider ? NEWSLETTER_PROVIDER_LABELS[provider] : 'dostawcy newslettera';
+  const listNoun = provider === 'resend' ? 'segment' : 'listę';
+  const showSenders = sendersLoading || senders.length > 0;
 
   return (
     <div className="space-y-5 p-5">
@@ -140,38 +150,41 @@ export function SendStep({
           ))}
         </ul>
         <p className="border-t px-4 py-2 text-xs text-muted-foreground">
-          Uwagi nie blokują wysyłki. Nazwa w GetResponse: <span className="font-medium text-foreground">{campaignName}</span>
+          Uwagi nie blokują wysyłki. Nazwa wysyłki u dostawcy:{' '}
+          <span className="font-medium text-foreground">{campaignName}</span>
         </p>
       </section>
 
       <section className="space-y-4 rounded-xl border bg-card p-4 shadow-sm">
-        <h3 className="text-sm font-semibold">Odbiorcy i nadawca</h3>
-        <div className="grid gap-4 sm:grid-cols-2">
-          <FormField label="Lista odbiorców GetResponse" required>
+        <h3 className="text-sm font-semibold">{showSenders ? 'Odbiorcy i nadawca' : 'Odbiorcy'}</h3>
+        <div className={cn('grid gap-4', showSenders && 'sm:grid-cols-2')}>
+          <FormField label="Lista odbiorców" required>
             <SearchSelect
               value={selectedListId || null}
               onChange={(v) => onListChange(v ?? '')}
-              disabled={campaignsLoading}
-              loading={campaignsLoading}
+              disabled={listsLoading}
+              loading={listsLoading}
               noneLabel="(brak)"
-              placeholder={campaignsLoading ? 'Ładuję listy...' : 'Wybierz listę'}
-              aria-label="Lista odbiorców GetResponse"
-              options={campaigns.map((c) => ({ value: c.campaignId, label: c.name }))}
+              placeholder={listsLoading ? 'Ładuję listy...' : `Wybierz ${listNoun}`}
+              aria-label="Lista odbiorców"
+              options={lists.map((l) => ({ value: l.id, label: l.name }))}
             />
           </FormField>
 
-          <FormField label="Nadawca" required>
-            <SearchSelect
-              value={selectedFromFieldId || null}
-              onChange={(v) => onFromFieldChange(v ?? '')}
-              disabled={fromFieldsLoading}
-              loading={fromFieldsLoading}
-              noneLabel="(brak)"
-              placeholder={fromFieldsLoading ? 'Ładuję adresy...' : 'Wybierz adres'}
-              aria-label="Nadawca"
-              options={fromFields.map((f) => ({ value: f.fromFieldId, label: `${f.name} (${f.email})` }))}
-            />
-          </FormField>
+          {showSenders && (
+            <FormField label="Nadawca" required>
+              <SearchSelect
+                value={selectedSenderId || null}
+                onChange={(v) => onSenderChange(v ?? '')}
+                disabled={sendersLoading}
+                loading={sendersLoading}
+                noneLabel="(brak)"
+                placeholder={sendersLoading ? 'Ładuję adresy...' : 'Wybierz adres'}
+                aria-label="Nadawca"
+                options={senders.map((s) => ({ value: s.id, label: `${s.name} (${s.email})` }))}
+              />
+            </FormField>
+          )}
         </div>
         <div className="flex items-center gap-2.5 rounded-lg bg-muted/40 px-3 py-2 text-sm">
           <Users className="h-4 w-4 shrink-0 text-muted-foreground" />
@@ -182,7 +195,7 @@ export function SendStep({
               <span className="font-semibold">{pluralize(consentCount, 'kontakt', 'kontakty', 'kontaktów')}</span>
             )}{' '}
             w ePośle ma zgodę na newsletter
-            <span className="text-muted-foreground"> · liczba w GetResponse może się różnić</span>
+            <span className="text-muted-foreground"> · liczba u {providerName} może się różnić</span>
           </span>
         </div>
       </section>
@@ -198,9 +211,9 @@ export function SendStep({
           )}
         </div>
         <p className="text-xs text-muted-foreground">
-          Trafi <strong>tylko na ten adres</strong>, z tematem poprzedzonym [TEST]. Adres zostanie dodany do wybranej
-          listy w GetResponse. Bez prawa wysyłki newslettera test można wysłać tylko na adres swojego konta; limit 10
-          testów na godzinę.
+          Trafi <strong>tylko na ten adres</strong>, z tematem poprzedzonym [TEST].
+          {provider === 'getresponse' && ' Adres zostanie dodany do wybranej listy w GetResponse.'} Bez prawa wysyłki
+          newslettera test można wysłać tylko na adres swojego konta; limit 10 testów na godzinę.
         </p>
         <div className="flex flex-col gap-2 sm:flex-row">
           <Input

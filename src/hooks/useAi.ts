@@ -3,13 +3,19 @@ import { z } from 'zod';
 import { supabase } from '@/integrations/supabase/client';
 import { SECRET_SETTINGS_STATUS_KEY, saveSecretSetting } from '@/hooks/useSecretSettings';
 import { readHttpError } from '@/hooks/usePoliAI';
+import {
+  AI_PROVIDERS,
+  AI_PROVIDER_SECRET,
+  AI_PROVIDER_SETTING,
+  DEFAULT_AI_PROVIDER,
+  isAiProvider,
+  type AiProviderId,
+} from '@/lib/integration-providers';
 
 // ============================================================================
-// AI (Claude) - klucz i model dla PoliAI (/api/poliai). Operator instancji może je ustawić
-// w env (AI_API_KEY, AI_MODEL) - wtedy mają pierwszeństwo przed panelem.
+// AI - dostawca (Anthropic / Mistral), klucz i model dla PoliAI (/api/poliai). Operator instancji
+// może je ustawić w env (AI_PROVIDER, AI_API_KEY, AI_MODEL) - wtedy mają pierwszeństwo przed panelem.
 // ============================================================================
-
-const DEFAULT_AI_MODEL = 'claude-sonnet-4-6';
 
 /** Błąd z /api/poliai; `code` (np. AI_NOT_CONFIGURED, AI_NO_CREDITS) pozwala UI reagować konkretnie. */
 export class AiError extends Error {
@@ -22,20 +28,24 @@ export class AiError extends Error {
   }
 }
 
-/** Klucz / model ustawione przez operatora w env - panel ich nie zmienia. */
-const OperatorManagedSchema = z.object({ key: z.boolean(), model: z.boolean() });
+/** Dostawca / klucz / model ustawione przez operatora w env - panel ich nie zmienia. */
+const OperatorManagedSchema = z.object({ provider: z.boolean(), key: z.boolean(), model: z.boolean() });
+
+const AiProviderSchema = z.enum(AI_PROVIDERS);
 
 const AiConnectionSchema = z.union([
   z.object({
     ok: z.literal(true),
+    provider: AiProviderSchema,
     model: z.string(),
     model_available: z.boolean(),
     models: z.array(z.object({ id: z.string(), display_name: z.string() })),
     operator_managed: OperatorManagedSchema,
   }),
-  // Brak klucza: code AI_NOT_CONFIGURED.
+  // Np. brak klucza (AI_NOT_CONFIGURED) albo dostawca spoza instancji (AI_PROVIDER_UNAVAILABLE).
   z.object({
     ok: z.literal(false),
+    provider: AiProviderSchema.nullable(),
     status: z.number(),
     code: z.string(),
     error: z.string(),
@@ -45,6 +55,9 @@ const AiConnectionSchema = z.union([
 export type AiConnection = z.infer<typeof AiConnectionSchema>;
 
 const SESSION_EXPIRED = 'Sesja wygasła. Zaloguj się ponownie.';
+
+const AI_CONNECTION_KEY = ['ai-connection'] as const;
+const AI_SETTINGS_KEY = ['ai-settings'] as const;
 
 /** `POST /api/poliai?op=connection`; po 401 odświeża sesję raz (jak `useBudgetReports`). */
 async function requestAiConnection(): Promise<AiConnection> {
@@ -71,66 +84,84 @@ async function requestAiConnection(): Promise<AiConnection> {
   }
 }
 
-/** Weryfikacja klucza w Anthropic + lista modeli (tylko Poseł i Administrator). */
+/** Weryfikacja klucza u aktywnego dostawcy + lista modeli (tylko Poseł i Administrator). */
 export function useAiConnection() {
   return useQuery<AiConnection>({
-    queryKey: ['ai-connection'],
+    queryKey: AI_CONNECTION_KEY,
     queryFn: requestAiConnection,
     staleTime: 60_000,
     retry: false,
   });
 }
 
-interface AiSettings {
+export interface AiSettings {
+  /** Dostawca wybrany w panelu (brak wyboru = DEFAULT_AI_PROVIDER). */
+  provider: AiProviderId;
+  /** Model aktywnego dostawcy; pusty string = model domyślny dostawcy (wybiera serwer). */
   model: string;
 }
 
-interface AiSettingsUpdate {
-  /** undefined = bez zmian (model ustawia operator). */
+export interface AiSettingsUpdate {
+  /** Nowy aktywny dostawca; undefined = bez zmian. Zmiana czyści model (modele są per dostawca). */
+  provider?: AiProviderId;
+  /** undefined = bez zmian (np. model ustawia operator); pusty string = model domyślny dostawcy. */
   model?: string;
-  /** undefined = bez zmian; pusty string / null = usun klucz; inaczej nowy klucz. */
-  api_key?: string | null;
+  /** Klucz API dostawcy `key.provider`; pusty string / null usuwa klucz. */
+  key?: { provider: AiProviderId; value: string | null };
 }
 
-const AI_MODEL_KEY = 'ai_model';
+const AI_MODEL_SETTING = 'ai_model';
 
-/** Niesekretne ustawienia AI z app_settings - RLS: tylko Poseł (aal2). Klucz API: useSecretSettingsStatus. */
+/** Niesekretne ustawienia AI z app_settings - RLS: tylko Poseł (aal2). Klucze API: useSecretSettingsStatus. */
 export function useAiSettings() {
   return useQuery<AiSettings>({
-    queryKey: ['ai-settings'],
+    queryKey: AI_SETTINGS_KEY,
     queryFn: async () => {
       const { data, error } = await supabase
         .from('app_settings')
-        .select('value')
-        .eq('key', AI_MODEL_KEY)
-        .maybeSingle();
+        .select('key, value')
+        .in('key', [AI_PROVIDER_SETTING, AI_MODEL_SETTING]);
       if (error) throw error;
-      const model = typeof data?.value === 'string' && data.value ? data.value : DEFAULT_AI_MODEL;
-      return { model };
+      const provider = data?.find((row) => row.key === AI_PROVIDER_SETTING)?.value;
+      const model = data?.find((row) => row.key === AI_MODEL_SETTING)?.value;
+      return {
+        provider: isAiProvider(provider) ? provider : DEFAULT_AI_PROVIDER,
+        model: typeof model === 'string' ? model : '',
+      };
     },
     staleTime: 5 * 60_000,
   });
 }
 
+async function upsertSetting(key: string, value: string): Promise<void> {
+  const { error } = await supabase.from('app_settings').upsert({ key, value }, { onConflict: 'key' });
+  if (error) throw error;
+}
+
 export function useUpdateAiSettings() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: async (settings: AiSettingsUpdate) => {
-      if (settings.model !== undefined) {
-        const { error } = await supabase
-          .from('app_settings')
-          .upsert(
-            { key: AI_MODEL_KEY, value: settings.model.trim() || DEFAULT_AI_MODEL },
-            { onConflict: 'key' },
-          );
+    mutationFn: async (update: AiSettingsUpdate) => {
+      // Klucz najpierw: gdy zapis klucza się nie uda, dostawca zostaje bez zmian.
+      if (update.key) await saveSecretSetting(AI_PROVIDER_SECRET[update.key.provider], update.key.value);
+      if (update.provider !== undefined) {
+        // Jedno żądanie: dostawca bez wyczyszczenia modelu wysłałby model poprzedniego dostawcy.
+        const { error } = await supabase.from('app_settings').upsert(
+          [
+            { key: AI_PROVIDER_SETTING, value: update.provider },
+            { key: AI_MODEL_SETTING, value: '' },
+          ],
+          { onConflict: 'key' },
+        );
         if (error) throw error;
+      } else if (update.model !== undefined) {
+        await upsertSetting(AI_MODEL_SETTING, update.model.trim());
       }
-      if (settings.api_key !== undefined) await saveSecretSetting('anthropic_api_key', settings.api_key);
     },
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['ai-settings'] });
+    onSettled: () => {
+      qc.invalidateQueries({ queryKey: AI_SETTINGS_KEY });
       qc.invalidateQueries({ queryKey: SECRET_SETTINGS_STATUS_KEY });
-      qc.invalidateQueries({ queryKey: ['ai-connection'] });
+      qc.invalidateQueries({ queryKey: AI_CONNECTION_KEY });
     },
   });
 }

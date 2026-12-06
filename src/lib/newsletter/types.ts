@@ -43,6 +43,13 @@ const requiredUrl = z
   .max(2048)
   .refine((v) => /^https?:\/\//i.test(v), 'Wymagany pełny URL (https://...)');
 
+/**
+ * Neutralne tokeny w treści maila (html i plain). newsletter-proxy podmienia je na tagi aktywnego
+ * dostawcy (GetResponse / Resend); wersja online (tryb 'web' renderera) ich nie zawiera.
+ */
+export const NEWSLETTER_FIRST_NAME_TOKEN = '{{LEGATTO_FIRST_NAME}}';
+export const NEWSLETTER_UNSUBSCRIBE_TOKEN = '{{LEGATTO_UNSUBSCRIBE_URL}}';
+
 // ============================================================================
 // Sekcje stale
 // ============================================================================
@@ -51,7 +58,7 @@ export const headerSchema = z.object({
   avatar_url: optionalUrl.default(''),
   // prefault (nie default): w zod 4 default omija walidację, a brak wymaganego pola ma dawać błąd.
   date_label: z.string().trim().min(1, 'Wpisz datę').max(60).prefault(''),
-  greeting_first_token: z.string().trim().max(40).default('[[firstname]]'),
+  greeting_first_token: z.string().trim().max(40).default(NEWSLETTER_FIRST_NAME_TOKEN),
   /** Region w naglowku ("Poseł na Sejm RP · <region>") i etykieta sekcji regionalnej; pusty = "Z regionu". */
   region_label: z.string().trim().max(60).default(''),
 });
@@ -318,7 +325,7 @@ const REQUIRED_CONTENT: Record<SectionKey, (t: TemplateShape) => Issue[]> = {
 const templateObjectSchema = z.object({
   subject: z.string().trim().min(3, 'Temat min. 3 znaki').max(150),
   preheader: z.string().trim().max(150).default(''),
-  /** Nazwa w panelu GetResponse; pusta = generowana z daty i tematu (campaignNameFor). */
+  /** Nazwa wysyłki w panelu dostawcy newslettera; pusta = generowana z daty i tematu (campaignNameFor). */
   campaign_name: z.string().trim().max(128).default(''),
   sections: z
     .array(z.enum(SECTION_KEYS))
@@ -376,7 +383,7 @@ export type QuoteSection = z.infer<typeof quoteSchema>;
 export type RecommendSection = z.infer<typeof recommendSchema>;
 export type RecommendItem = z.infer<typeof recommendItemSchema>;
 
-/** Nazwa kampanii w GetResponse: wpisana recznie albo "Newsletter <data> – <temat>". */
+/** Nazwa wysyłki u dostawcy newslettera: wpisana ręcznie albo "Newsletter <data> – <temat>". */
 export function campaignNameFor(t: Pick<NewsletterTemplate, 'campaign_name' | 'subject' | 'header'>): string {
   const manual = t.campaign_name.trim();
   if (manual) return manual;
@@ -402,7 +409,7 @@ export const DEFAULT_TEMPLATE: NewsletterTemplate = {
       month: 'long',
       year: 'numeric',
     }),
-    greeting_first_token: '[[firstname]]',
+    greeting_first_token: NEWSLETTER_FIRST_NAME_TOKEN,
     region_label: '',
   },
   lead: {

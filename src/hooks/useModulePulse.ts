@@ -2,7 +2,7 @@ import { useMemo } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
 import { useAuth } from '@/contexts/AuthContext';
-import { useGRNewsletters, useGRStatus } from '@/hooks/useGetResponse';
+import { useNewsletterHistory, useNewsletterStatus } from '@/hooks/useNewsletter';
 import { useNewsletterIssues } from '@/hooks/useNewsletterIssues';
 import { canWrite } from '@/lib/permissions';
 import { evaluateNewsletterSends, type NewsletterSends } from '@/lib/newsletterSends.utils';
@@ -38,28 +38,28 @@ export function usePersonPulse(userId: string | null) {
 const LEVEL_RANK: Record<PulseLevel, number> = { ok: 0, warning: 1, critical: 2 };
 
 /**
- * Wysyłki newslettera: historia GetResponse (gdy integracja aktywna) + wydania wysłane
- * z aplikacji (`newsletter_issues`). Oba źródła tylko dla ról z zapisem (getresponse-proxy
- * i RLS newsletter_issues wymagają is_writer); bez dostępu `sends` = undefined.
+ * Wysyłki newslettera: historia aktywnego dostawcy (gdy połączony) + wydania wysłane
+ * z aplikacji (`newsletter_issues`, wszyscy dostawcy). Oba źródła tylko dla ról z zapisem
+ * (newsletter-proxy i RLS newsletter_issues wymagają is_writer); bez dostępu `sends` = undefined.
  */
 function useNewsletterSends(enabled: boolean) {
   const { profile } = useAuth();
   const allowed = enabled && canWrite(profile?.role);
-  const statusQ = useGRStatus(allowed);
-  const grActive = allowed && statusQ.data?.ok === true;
-  const newslettersQ = useGRNewsletters(grActive);
+  const statusQ = useNewsletterStatus(allowed);
+  const provider = allowed && statusQ.data?.ok === true ? statusQ.data.provider : null;
+  const historyQ = useNewsletterHistory(provider !== null);
   const issuesQ = useNewsletterIssues(allowed);
 
   const sends = useMemo(
     () =>
       evaluateNewsletterSends(
-        grActive ? newslettersQ.data : undefined,
+        provider && historyQ.data ? { provider, newsletters: historyQ.data } : undefined,
         allowed ? issuesQ.data : undefined,
         Date.now(),
       ) ?? undefined,
-    [grActive, allowed, newslettersQ.data, issuesQ.data],
+    [provider, allowed, historyQ.data, issuesQ.data],
   );
-  return { sends, grUnavailable: !grActive && !(allowed && statusQ.isLoading) };
+  return { sends, providerUnavailable: provider === null && !(allowed && statusQ.isLoading) };
 }
 
 /** Wiersz newslettera z bazy (aktywność opiekuna) uzupełniony o regułę cotygodniowej wysyłki. */
@@ -73,7 +73,7 @@ function mergeNewsletter(row: ModulePulse | undefined, sends: NewsletterSends | 
   };
 }
 
-/** Sygnał jednego obszaru (poświata awatarów). Zapytania GR tylko dla newslettera. */
+/** Sygnał jednego obszaru (poświata awatarów). Zapytania do dostawcy newslettera tylko dla newslettera. */
 export function useModulePulse(module: OwnedModule): ModulePulse | undefined {
   const db = useDbModulePulse();
   const { sends } = useNewsletterSends(module === 'newsletter');
@@ -84,10 +84,10 @@ export function useModulePulse(module: OwnedModule): ModulePulse | undefined {
 /** Sygnały wszystkich obszarów (Puls Biura). */
 export function useOfficePulse() {
   const db = useDbModulePulse();
-  const { sends, grUnavailable } = useNewsletterSends(true);
+  const { sends, providerUnavailable } = useNewsletterSends(true);
   const data = useMemo(
     () => db.data?.map((row) => (row.module === 'newsletter' ? (mergeNewsletter(row, sends) as ModulePulse) : row)),
     [db.data, sends],
   );
-  return { data, isLoading: db.isLoading, isError: db.isError, error: db.error, grUnavailable };
+  return { data, isLoading: db.isLoading, isError: db.isError, error: db.error, providerUnavailable };
 }

@@ -14,7 +14,7 @@ import {
   useUpcomingEvents,
   useRecentCases,
 } from '@/hooks/useDashboardStats';
-import { useGRNewsletters, useGRStatus } from '@/hooks/useGetResponse';
+import { useNewsletterHistory, useNewsletterStatus } from '@/hooks/useNewsletter';
 import { Page, PageHeader } from '@/components/layout/Page';
 import { KpiCard } from '@/components/dashboard/KpiCard';
 import { QuickActions } from '@/components/dashboard/QuickActions';
@@ -45,24 +45,24 @@ export default function Dashboard() {
   const { data: casesByArea, isLoading: areaLoading } = useCasesByArea();
   const { data: interpellations, isLoading: interpLoading } = useDashboardInterpellations();
 
-  const grStatusQ = useGRStatus(true);
-  const grActive = grStatusQ.data?.ok === true;
-  const grNewslettersQ = useGRNewsletters(grActive);
+  const newsletterStatusQ = useNewsletterStatus(true);
+  const newsletterActive = newsletterStatusQ.data?.ok === true;
+  const newsletterHistoryQ = useNewsletterHistory(newsletterActive);
 
   const newsletterThisWeek = useMemo(() => {
-    if (!grNewslettersQ.data) return null;
+    if (!newsletterHistoryQ.data) return null;
     const now = new Date();
     const weekStart = startOfWeek(now, { weekStartsOn: 1 });
     const weekEnd = endOfWeek(now, { weekStartsOn: 1 });
     return (
-      grNewslettersQ.data.find((n) => {
-        if (n.status !== 'sent' || !n.sendOn) return false;
-        const sentAt = new Date(n.sendOn);
+      newsletterHistoryQ.data.find((n) => {
+        if (n.is_test || !n.sent_at) return false;
+        const sentAt = new Date(n.sent_at);
         return !Number.isNaN(sentAt.getTime()) &&
           isWithinInterval(sentAt, { start: weekStart, end: weekEnd });
       }) ?? null
     );
-  }, [grNewslettersQ.data]);
+  }, [newsletterHistoryQ.data]);
 
   const activeCases =
     (casesStats?.nowa ?? 0) + (casesStats?.w_toku ?? 0) + (casesStats?.oczekuje ?? 0);
@@ -82,8 +82,8 @@ export default function Dashboard() {
       interpellationOverdue={interpLoading ? 0 : (interpellations?.overdue ?? 0)}
       interpellationDecision={isAdmin(profile?.role) ? awaitingDecision : 0}
       interpellationCorrections={profile?.role === 'pracownik' ? needsCorrections : 0}
-      showNewsletter={grActive && !grNewslettersQ.isError}
-      newsletterLoading={grNewslettersQ.isLoading}
+      showNewsletter={newsletterActive && !newsletterHistoryQ.isError}
+      newsletterLoading={newsletterHistoryQ.isLoading}
       newsletterThisWeek={newsletterThisWeek}
     />
   );

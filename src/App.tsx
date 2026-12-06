@@ -39,7 +39,7 @@ const PulsBiura = lazy(() => import('@/pages/PulsBiura'));
 const AdminAuditLog = lazy(() => import('@/pages/admin/AuditLog'));
 const AdminIntegracje = lazy(() => import('@/pages/admin/Integracje'));
 const AdminIntegracjeIndex = lazy(() => import('@/pages/admin/IntegracjeIndex'));
-const AdminIntegracjeGetResponse = lazy(() => import('@/pages/admin/IntegracjeGetResponse'));
+const AdminIntegracjeNewsletter = lazy(() => import('@/pages/admin/IntegracjeNewsletter'));
 const AdminIntegracjeIcs = lazy(() => import('@/pages/admin/IntegracjeIcs'));
 const AdminIntegracjeAi = lazy(() => import('@/pages/admin/IntegracjeAi'));
 const AdminIntegracjePowiadomienia = lazy(() => import('@/pages/admin/IntegracjePowiadomienia'));
@@ -134,11 +134,8 @@ export default function App() {
                       <Route path="admin/obowiązki" element={<AdminObowiazki />} />
                       <Route path="admin/audit" element={<AdminAuditLog />} />
                       <Route path="admin/eksport-danych" element={<AdminDataExport />} />
-                      {INSTANCE.getresponse && (
-                        <Route
-                          path="admin/integracje/getresponse"
-                          element={<AdminIntegracjeGetResponse />}
-                        />
+                      {INSTANCE.newsletter && (
+                        <Route path="admin/integracje/newsletter" element={<AdminIntegracjeNewsletter />} />
                       )}
                       {INSTANCE.ics && <Route path="admin/integracje/ics" element={<AdminIntegracjeIcs />} />}
                       {INSTANCE.ai && <Route path="admin/integracje/ai" element={<AdminIntegracjeAi />} />}

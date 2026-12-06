@@ -9,34 +9,37 @@
 // (`wrapBlock`) sklada `<tr><td>...</td></tr>` + szary separator. W trybie podgladu
 // (`mode: 'preview'`) zewnetrzny `<tr>` kazdego bloku dostaje `data-section="<klucz>"`, a puste
 // obrazki zastepuje szary placeholder SVG; w trybie maila brak atrybutow data-* i placeholderow.
-// GR merge tagi ([[firstname]], [[remove]]) wstawiane na sztywno w mailu. Link "Wyswietl w przegladarce"
+// Neutralne tokeny (NEWSLETTER_FIRST_NAME_TOKEN, NEWSLETTER_UNSUBSCRIBE_TOKEN) wstawiane na sztywno w mailu;
+// newsletter-proxy podmienia je na tagi aktywnego dostawcy. Link "Wyswietl w przegladarce"
 // prowadzi do wlasnej wersji online (`webUrl`, /n/<slug>); tryb 'web' renderuje te wersje - bez
-// merge tagow GR (powitanie bez imienia, bez linku wypisu).
+// tokenow (powitanie bez imienia, bez linku wypisu).
 //
 // Dane posla (imie i nazwisko, tytul, rodzaj) przychodza z `site_identity` przez `opts.identity`
 // (naglowek, alt avatara, klauzula RODO); region (`header.region_label`) jest polem szablonu
 // wypelnianym ze stalych newslettera. Bez nazwiska naglowek i RODO uzywaja nazwy biura ze stopki.
 
-import type {
-  CommentarySection,
-  EventsSection,
-  ExpertSection,
-  FactCheckSection,
-  FooterSection,
-  GallerySection,
-  HeaderSection,
-  LeadSection,
-  MediaSection,
-  NewsletterTemplate,
-  NumberSection,
-  QuoteSection,
-  ReaderQuestionSection,
-  RecommendSection,
-  ReelSection,
-  RegionNewsSection,
-  SectionKey,
-  SejmClub,
-  SejmSection,
+import {
+  NEWSLETTER_FIRST_NAME_TOKEN,
+  NEWSLETTER_UNSUBSCRIBE_TOKEN,
+  type CommentarySection,
+  type EventsSection,
+  type ExpertSection,
+  type FactCheckSection,
+  type FooterSection,
+  type GallerySection,
+  type HeaderSection,
+  type LeadSection,
+  type MediaSection,
+  type NewsletterTemplate,
+  type NumberSection,
+  type QuoteSection,
+  type ReaderQuestionSection,
+  type RecommendSection,
+  type ReelSection,
+  type RegionNewsSection,
+  type SectionKey,
+  type SejmClub,
+  type SejmSection,
 } from './types';
 import type { SiteIdentity } from '@/lib/siteContent';
 import { mpForms } from '@/lib/mpForms';
@@ -45,9 +48,9 @@ import { mpForms } from '@/lib/mpForms';
 export type PreviewBlockKey = 'header' | SectionKey | 'footer';
 
 /**
- * - `email`   - HTML wysylany przez GetResponse,
+ * - `email`   - HTML wysylany przez dostawce newslettera (neutralne tokeny imienia i wypisu),
  * - `preview` - podglad w edytorze (data-section, placeholdery obrazkow),
- * - `web`     - wersja online pod /n/<slug> (bez merge tagow GR).
+ * - `web`     - wersja online pod /n/<slug> (bez tokenow).
  */
 export type RenderMode = 'email' | 'preview' | 'web';
 
@@ -234,11 +237,20 @@ function wrapBlock(key: PreviewBlockKey, comment: string, inner: string, ctx: Re
 // Sekcje stale
 // ============================================================================
 
+/** Tag GetResponse z szablonow zapisanych przed wyborem dostawcy (szkice, duplikaty wydan). */
+const LEGACY_GR_FIRST_NAME = '[[firstname]]';
+
+/** Imie odbiorcy w powitaniu: pole szablonu; puste albo stary tag GR = neutralny token. */
+function greetingToken(value: string): string {
+  const v = value.trim();
+  return !v || v === LEGACY_GR_FIRST_NAME ? NEWSLETTER_FIRST_NAME_TOKEN : v;
+}
+
 function renderHeader(h: HeaderSection, officeName: string, ctx: RenderCtx): string {
   const avatarUrl = safeUrl(assetUrl(h.avatar_url, ctx));
   const date = escapeHtml(h.date_label);
-  // Domyslnie GR merge tag [[firstname]] - escape go nie zmienia, a blokuje wstrzykniecie HTML.
-  const greeting = ctx.web ? 'Cześć!' : `Cześć, ${escapeHtml(h.greeting_first_token || '[[firstname]]')}!`;
+  // Escape nie zmienia tokenu imienia, a blokuje wstrzykniecie HTML z pola formularza.
+  const greeting = ctx.web ? 'Cześć!' : `Cześć, ${escapeHtml(greetingToken(h.greeting_first_token))}!`;
   // Bez nazwiska posla w site_identity naglowek podpisuje biuro (nazwa ze stopki).
   const displayName = ctx.identity.mp_name.trim() || officeName.trim();
   const name = escapeHtml(displayName);
@@ -1021,7 +1033,7 @@ ${socialBlock}
     ? ''
     : `
 <tr><td align="center" style="padding: 0 32px 12px 32px;" class="mobile-padding">
-  <a href="[[remove]]" style="font-size:12px; color:#A9AFBF; text-decoration:underline; font-weight:600;">Wypisz się z newslettera</a>
+  <a href="${NEWSLETTER_UNSUBSCRIBE_TOKEN}" style="font-size:12px; color:#A9AFBF; text-decoration:underline; font-weight:600;">Wypisz się z newslettera</a>
 </td></tr>`
 }
 <tr><td align="center" style="padding: 0 32px 32px 32px;" class="mobile-padding">
@@ -1163,7 +1175,7 @@ ${blocks.join('\n')}
 }
 
 // ============================================================================
-// Plain text fallback (dla GR content.plain) - prosty render z minimum struktury
+// Plain text fallback (wersja tekstowa maila) - prosty render z minimum struktury
 // ============================================================================
 
 /** [naglowek, ...linie] albo null gdy sekcja nie ma tresci. Galeria pomijana w plain text. */
@@ -1239,7 +1251,7 @@ export function renderNewsletterPlain(t: NewsletterTemplate, webUrl?: string): s
     lines.push(`Wersja online: ${webUrl}`);
     lines.push('');
   }
-  lines.push(`Cześć, ${t.header.greeting_first_token || '[[firstname]]'}!`);
+  lines.push(`Cześć, ${greetingToken(t.header.greeting_first_token)}!`);
   lines.push('');
 
   for (const key of t.sections) {
@@ -1256,6 +1268,6 @@ export function renderNewsletterPlain(t: NewsletterTemplate, webUrl?: string): s
   if (t.footer.office_address) lines.push(t.footer.office_address);
   lines.push(t.footer.contact_email);
   lines.push('');
-  lines.push('Wypisz się: [[remove]]');
+  lines.push(`Wypisz się: ${NEWSLETTER_UNSUBSCRIBE_TOKEN}`);
   return lines.join('\n');
 }

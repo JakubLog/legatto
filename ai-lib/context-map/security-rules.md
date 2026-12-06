@@ -141,7 +141,7 @@ if (!parsed.success) return new Response('Invalid input', { status: 400 })
 - RPC SECURITY DEFINER dla Posła sprawdzają `is_aal2()` wewnątrz
 
 ### #22 Sekrety nigdy w przeglądarce
-- Klucze API (`anthropic_api_key`, `getresponse_api_key`, `resend_api_key`) i prywatny klucz VAPID zaszyfrowane w Supabase Vault (migracja `20261110170000_secrets_vault.sql`); CHECK `app_settings_no_plaintext_secrets` nie wpuszcza ich do `app_settings`. Zapis `set_secret_setting`, status `get_secret_settings_status` (`src/hooks/useSecretSettings.ts`), odczyt tylko service_role przez `service_get_secrets`
+- Klucze API (allow-lista `secret_setting_keys()`: `anthropic_api_key`, `mistral_api_key`, `getresponse_api_key`, `newsletter_resend_api_key`, `resend_api_key`) i prywatny klucz VAPID zaszyfrowane w Supabase Vault (migracje `20261110170000_secrets_vault.sql`, `20261206100000_integration_providers.sql`); CHECK `app_settings_no_plaintext_secrets` nie wpuszcza ich do `app_settings`. Zapis `set_secret_setting`, status `get_secret_settings_status` (`src/hooks/useSecretSettings.ts`), odczyt tylko service_role przez `service_get_secrets`. Nowy klucz = wpis w `secret_setting_keys()` i `SECRET_SETTING_KEYS` (`src/lib/integration-providers.ts`)
 - Hash PIN-u trybu prywatnego tylko w `profile_secrets` (RLS bez polityk, brak grantów); na `profiles` jedynie `has_privacy_pin`
 - Limity prób (PIN: 5 → blokada 15 min) wyłącznie po stronie DB, nie w UI
 

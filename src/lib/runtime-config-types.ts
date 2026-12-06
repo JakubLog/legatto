@@ -1,3 +1,5 @@
+import type { AiProviderId, NewsletterProviderId } from './integration-providers';
+
 // Kształt konfiguracji runtime (window.__LEGATTO__ z /runtime-config.js). Tylko typy: plik
 // importują SPA (src/lib/runtime-config.ts), serwer (server/runtime-config.ts) i api/_lib/instance.ts,
 // każdy z innym zestawem bibliotek TypeScript.
@@ -8,7 +10,7 @@ export interface InstanceFlags {
   mcp: boolean;
   email: boolean;
   push: boolean;
-  getresponse: boolean;
+  newsletter: boolean;
   ics: boolean;
 }
 
@@ -29,6 +31,10 @@ export interface RuntimeConfig {
   instance: InstanceFlags;
   /** Hosty kalendarzy ICS dozwolone na instancji; null = bez ograniczenia. */
   icsAllowedHosts: string[] | null;
+  /** Dostawcy AI do wyboru w panelu (AI_PROVIDERS; na VPS zatwierdzeni w konsoli biura). */
+  aiProviders: AiProviderId[];
+  /** Dostawcy newslettera do wyboru w panelu (NEWSLETTER_PROVIDERS). */
+  newsletterProviders: NewsletterProviderId[];
   surface: Surface | null;
   /** Origin panelu administracyjnego (https://admin.app.<domena>); null = brak osobnego hosta. */
   adminOrigin: string | null;

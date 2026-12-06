@@ -20,8 +20,10 @@ const EMPTY: RuntimeConfig = {
   turnstileKey: '',
   supportEmail: '',
   appTitle: '',
-  instance: { ai: false, mcp: false, email: false, push: false, getresponse: false, ics: false },
+  instance: { ai: false, mcp: false, email: false, push: false, newsletter: false, ics: false },
   icsAllowedHosts: [],
+  aiProviders: [],
+  newsletterProviders: [],
   surface: null,
   adminOrigin: null,
 };

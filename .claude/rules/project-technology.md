@@ -24,7 +24,7 @@
 | **Icons** | lucide-react |
 | **Toasts** | sonner |
 | **PWA** | vite-plugin-pwa (wyłączone w trybie development) + web push |
-| **E-mail** | Resend (powiadomienia), GetResponse (newsletter) |
+| **E-mail** | Resend (powiadomienia), newsletter: GetResponse albo Resend (wybór w panelu, ADR 029) |
 | **Package Manager** | pnpm (wersja przypięta w `package.json` → `packageManager`; NIE npm, NIE yarn) |
 
 Brak i18n (interfejs tylko po polsku, ADR 004), brak analityki produktowej i zewnętrznego error trackingu.

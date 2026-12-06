@@ -60,7 +60,7 @@ export default function Kontakty() {
       description={
         widok === 'baza'
           ? 'Baza wyborców, samorządowców, sołtysów i dziennikarzy w okręgu.'
-          : 'Kampanie e-mail wysłane przez GetResponse.'
+          : 'Newsletter: kampanie e-mail wysłane przez dostawcę newslettera biura.'
       }
       actions={actions}
       toolbar={<ContactsViewTabs value={widok} onChange={setWidok} />}

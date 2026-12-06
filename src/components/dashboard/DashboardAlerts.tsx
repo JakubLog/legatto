@@ -13,7 +13,7 @@ import { format } from 'date-fns';
 import { pl } from 'date-fns/locale';
 import { Link } from 'react-router-dom';
 import { Skeleton } from '@/components/ui/skeleton';
-import type { GrNewsletter } from '@/hooks/useGetResponse';
+import type { NewsletterHistoryItem } from '@/hooks/useNewsletter';
 import { useMpForms } from '@/hooks/useMpForms';
 import { cn } from '@/lib/utils';
 import { pluralCases } from '@/components/dashboard/dashboardUtils';
@@ -69,10 +69,10 @@ interface DashboardAlertsProps {
   interpellationDecision: number;
   /** Tylko dla Pracownika; 0 dla pozostałych ról. */
   interpellationCorrections: number;
-  /** Widżet newslettera widoczny tylko przy aktywnym GetResponse i braku błędu. */
+  /** Widżet newslettera widoczny tylko przy połączonym dostawcy newslettera i braku błędu. */
   showNewsletter: boolean;
   newsletterLoading: boolean;
-  newsletterThisWeek: GrNewsletter | null;
+  newsletterThisWeek: NewsletterHistoryItem | null;
 }
 
 /** Alerty pulpitu: interpelacje, sprawy blisko terminu i bieżący newsletter. */
@@ -146,13 +146,13 @@ export function DashboardAlerts({
               {newsletterThisWeek.subject || newsletterThisWeek.name ? (
                 <>
                   {' — '}
-                  <span className="font-semibold">{newsletterThisWeek.subject ?? newsletterThisWeek.name}</span>
+                  <span className="font-semibold">{newsletterThisWeek.subject || newsletterThisWeek.name}</span>
                 </>
               ) : null}
             </p>
-            {newsletterThisWeek.sendOn && (
+            {newsletterThisWeek.sent_at && (
               <p className="text-xs opacity-80 first-letter:uppercase">
-                {format(new Date(newsletterThisWeek.sendOn), 'EEEE, HH:mm', { locale: pl })}
+                {format(new Date(newsletterThisWeek.sent_at), 'EEEE, HH:mm', { locale: pl })}
               </p>
             )}
           </AlertLink>

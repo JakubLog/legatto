@@ -11,11 +11,16 @@ import {
   POLIAI_ONLY,
   ToolValidationError,
 } from './types.js';
+import {
+  AI_PROVIDER_SETTING,
+  NEWSLETTER_PROVIDER_SETTING,
+  SECRET_SETTING_KEYS,
+} from '../../../src/lib/integration-providers.js';
 
 // Klucze sekretne: odczyt przez MCP tylko zamaskowany, zapis wylacznie z UI
 // (/biuro/admin/integracje/*) - sekret nie powinien przechodzic przez rozmowe z AI.
 // Uzywane tez przez audit_list do redakcji wpisow setting.*.
-export const SECRET_KEYS: Record<string, true> = { getresponse_api_key: true, anthropic_api_key: true, resend_api_key: true };
+export const SECRET_KEYS: Record<string, true> = Object.fromEntries(SECRET_SETTING_KEYS.map((key) => [key, true]));
 
 // Jedyny klucz czytelny dla Pracownika (polityka app_settings_select_newsletter_defaults_writer).
 const WRITER_READABLE_KEY = 'newsletter_defaults';
@@ -26,6 +31,10 @@ const STRING_KEYS = [
   'getresponse_from_name',
   'getresponse_from_email',
   'getresponse_reply_to_email',
+  'newsletter_resend_segment_id',
+  'newsletter_resend_from_email',
+  'newsletter_resend_from_name',
+  'newsletter_resend_reply_to_email',
 ] as const;
 const WRITABLE_KEYS = ['visibility_alert_days', 'newsletter_defaults', ...STRING_KEYS] as const;
 type WritableKey = (typeof WRITABLE_KEYS)[number];
@@ -36,6 +45,9 @@ type WritableKey = (typeof WRITABLE_KEYS)[number];
 const READABLE_KEYS: readonly string[] = [
   ...WRITABLE_KEYS,
   'ai_model',
+  // Wybor dostawcy tylko do odczytu: dostawce (jak model AI) zmienia sie wylacznie w aplikacji.
+  AI_PROVIDER_SETTING,
+  NEWSLETTER_PROVIDER_SETTING,
   'budget_settings',
   'district',
   'site_identity',
@@ -89,7 +101,8 @@ export const settingsTools: ToolDefinition[] = [
     title: 'Ustawienia systemu',
     readOnly: true,
     description:
-      'Ustawienia systemu (app_settings): integracja GetResponse, AI (Claude), domyślne stopki newslettera, próg alertu widoczności w terenie. Klucze API (GetResponse, Claude) są zamaskowane. ' +
+      'Ustawienia systemu (app_settings): integracje newslettera (GetResponse, Resend) i AI (Anthropic, Mistral) z wybranym dostawcą (ai_provider, newsletter_provider), ' +
+      'domyślne stopki newslettera, próg alertu widoczności w terenie. Klucze API są zamaskowane. ' +
       'Pracownik widzi tylko newsletter_defaults. Opcjonalnie filtr po kluczu.',
     inputSchema: {
       type: 'object',
@@ -134,11 +147,11 @@ export const settingsTools: ToolDefinition[] = [
   {
     name: 'settings_update',
     title: 'Zmiana ustawienia systemu',
-    // Konfiguracja integracji (np. lista i nadawca GetResponse) - tylko PoliAI, nie zewnetrzny MCP.
+    // Konfiguracja integracji (np. lista i nadawca newslettera) - tylko PoliAI, nie zewnetrzny MCP.
     channels: POLIAI_ONLY,
     description:
       'Zmienia ustawienie systemu. Tylko Poseł. visibility_alert_days: liczba dni (1-3650). newsletter_defaults: obiekt z polami do zmiany (pozostałe bez zmian). ' +
-      'getresponse_*: tekst. Kluczy API (GetResponse, Claude) ani modelu AI nie da się ustawić przez MCP - tylko w aplikacji.',
+      'getresponse_*, newsletter_resend_*: tekst. Kluczy API, dostawcy AI i newslettera ani modelu AI nie da się ustawić przez MCP - tylko w aplikacji.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -155,6 +168,9 @@ export const settingsTools: ToolDefinition[] = [
       const rawKey = requireString(args, 'key', 100);
       if (SECRET_KEYS[rawKey]) {
         throw new ToolValidationError('Klucze API ustawisz tylko w aplikacji (Administracja → Integracje).');
+      }
+      if (rawKey === AI_PROVIDER_SETTING || rawKey === NEWSLETTER_PROVIDER_SETTING || rawKey === 'ai_model') {
+        throw new ToolValidationError('Dostawcę AI, model AI i dostawcę newslettera zmienisz tylko w aplikacji (Administracja → Integracje).');
       }
       if (!(WRITABLE_KEYS as readonly string[]).includes(rawKey)) {
         throw new ToolValidationError(`Nieznane ustawienie: ${rawKey}. Dozwolone: ${WRITABLE_KEYS.join(', ')}.`);

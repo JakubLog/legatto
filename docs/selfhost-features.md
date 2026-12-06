@@ -42,7 +42,9 @@ Zmiany aplikacji dla instalacji na VPS biura (legatto-infra, PLAN sekcja D). Try
 
 - Ustawienie `app_settings.public_site_url` (origin `https://…` albo pusty = tryb portalu).
 - Gdy ustawione, wersja online jest pod `${public_site_url}/n/<slug>`, a obrazy pod `/n/a/<sha256>.<ext>`, publikowane przez generator strony.
-- Wysyłka: najpierw `request_newsletter_publication()`, potem czekanie na `web_published_at`. `getresponse-proxy` odrzuca wysyłkę (409) bez publikacji. Treść zgłoszonego wydania jest zamrożona (trigger).
+- Wysyłka: najpierw `request_newsletter_publication()`, potem czekanie na `web_published_at`. `newsletter-proxy` odrzuca wysyłkę (409) bez publikacji. Treść zgłoszonego wydania jest zamrożona (trigger).
+- Dostawca: `app_settings.newsletter_provider` (`getresponse` albo `resend`, brak = GetResponse), wybierany w Integracje → Newsletter. `newsletter-proxy` działa tylko przy `INSTANCE_NEWSLETTER` różnym od `off` i dla dostawcy z `NEWSLETTER_PROVIDERS` (lista po przecinku, brak = wszyscy; na VPS dostawcy zatwierdzeni w konsoli biura, bo egress przepuszcza tylko ich hosty). Klucze: `getresponse_api_key`, `newsletter_resend_api_key` (Resend z uprawnieniem Full access, osobny od `resend_api_key` powiadomień).
+- Wysłane wydanie zapisuje `newsletter_issues.provider` i `provider_newsletter_id`. Treść maila zawiera neutralne tokeny `{{LEGATTO_FIRST_NAME}}` i `{{LEGATTO_UNSUBSCRIBE_URL}}`; proxy wstawia tagi dostawcy, a wysyłka bez tokenu wypisu kończy się 422.
 
 ## A12. Blog
 

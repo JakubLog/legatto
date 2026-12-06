@@ -2,6 +2,7 @@ import { useCallback, useRef, useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
 import type { NewsletterTemplate } from '@/lib/newsletter/types';
+import type { NewsletterProviderId } from '@/lib/integration-providers';
 
 // Wydania newslettera (tabela newsletter_issues, migracja 20261023150000_newsletter_issues.sql):
 // wersja online pod /n/<slug> + archiwum treści do duplikowania.
@@ -15,7 +16,10 @@ export interface NewsletterIssueSummary {
   id: string;
   slug: string;
   subject: string;
-  gr_newsletter_id: string | null;
+  /** Dostawca, który wysłał wydanie (zapisuje newsletter-proxy). */
+  provider: NewsletterProviderId | null;
+  /** Id wysyłki u dostawcy - klucz powiązania z historią `${provider}:${id}`. */
+  provider_newsletter_id: string | null;
   sent_at: string | null;
 }
 
@@ -37,7 +41,7 @@ export function useNewsletterIssues(enabled = true) {
     queryFn: async () => {
       const { data, error } = await supabase
         .from('newsletter_issues')
-        .select('id, slug, subject, gr_newsletter_id, sent_at')
+        .select('id, slug, subject, provider, provider_newsletter_id, sent_at')
         .eq('status', 'sent')
         .order('sent_at', { ascending: false })
         .limit(200);

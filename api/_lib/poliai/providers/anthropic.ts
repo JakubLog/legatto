@@ -1,111 +1,88 @@
-// Klient Anthropic Messages API dla PoliAI: streaming SSE na fetch (bez SDK).
+// Adapter Anthropic Messages API: streaming SSE na fetch (bez SDK).
 // Skladamy pelna wiadomosc asystenta z delt i przekazujemy przyrosty do UI przez onEvent.
+// Format wewnetrzny rozmowy = format Anthropic, wiec wiadomosci ida prawie bez tlumaczenia.
 
 import { z } from 'zod';
-import type { ApiBlock, ImageMediaType, ModelBlock, ModelMessage } from './conversation.js';
+import type { ApiBlock, ModelBlock, ModelMessage } from '../conversation.js';
+import { errorMessageOf, forEachSseEvent } from './http.js';
+import {
+  AiProviderError,
+  type ChatRequest,
+  type ForcedToolRequest,
+  type LlmProvider,
+  type ModelInfo,
+  type ModelResponse,
+  type OcrRequest,
+  type StreamEvent,
+  type StructuredRequest,
+  type StructuredResult,
+  type TextRequest,
+} from './types.js';
 
 const ANTHROPIC_URL = 'https://api.anthropic.com/v1/messages';
 const ANTHROPIC_MODELS_URL = 'https://api.anthropic.com/v1/models?limit=100';
 const ANTHROPIC_VERSION = '2023-06-01';
-// Domyslne modele, gdy nie ustawil ich operator (AI_MODEL, AI_FAST_MODEL) ani panel (ai_model).
-export const DEFAULT_MODEL = 'claude-sonnet-4-6';
-// Szybki model: wstep, przyciski kolejnych krokow, pamiec, kompresja kontekstu, OCR zalacznikow.
-export const DEFAULT_FAST_MODEL = 'claude-haiku-5-5';
-
-export interface AnthropicTool {
-  name: string;
-  description: string;
-  input_schema: Record<string, unknown>;
-}
-
-export interface ModelRequest {
-  apiKey: string;
-  model: string;
-  system: { stable: string; context: string };
-  tools: AnthropicTool[];
-  messages: ModelMessage[];
-  maxTokens: number;
-  signal: AbortSignal;
-}
-
-export type StreamEvent =
-  | { type: 'block_start'; index: number; block: { type: 'thinking' | 'text' | 'tool_use'; id?: string; name?: string } }
-  | { type: 'block_delta'; index: number; text: string };
-
-export interface ModelResponse {
-  content: ApiBlock[];
-  stopReason: string;
-  /** Rozmiar wejscia (z cache) - podstawa decyzji o kompresji kontekstu. */
-  inputTokens: number;
-}
-
-export class AnthropicApiError extends Error {
-  readonly code: string;
-  readonly status: number;
-  constructor(status: number, code: string, message: string) {
-    super(message);
-    this.name = 'AnthropicApiError';
-    this.status = status;
-    this.code = code;
-  }
-}
 
 /** Tlumaczy blad Anthropic API na komunikat dla uzytkownika + kod do obslugi w UI. */
-export function describeAnthropicError(status: number, rawMessage: string): AnthropicApiError {
+function describeError(status: number, rawMessage: string): AiProviderError {
   const message = rawMessage.toLowerCase();
-  if (status === 401) return new AnthropicApiError(status, 'AI_KEY_INVALID', 'Klucz API Claude jest nieprawidłowy lub został usunięty.');
-  if (status === 403) return new AnthropicApiError(status, 'AI_KEY_FORBIDDEN', 'Klucz API Claude nie ma dostępu do tego zasobu.');
+  if (status === 401) return new AiProviderError(status, 'AI_KEY_INVALID', 'Klucz API Claude jest nieprawidłowy lub został usunięty.');
+  if (status === 403) return new AiProviderError(status, 'AI_KEY_FORBIDDEN', 'Klucz API Claude nie ma dostępu do tego zasobu.');
   if (message.includes('credit balance')) {
-    return new AnthropicApiError(
+    return new AiProviderError(
       status,
       'AI_NO_CREDITS',
       'Wyczerpano kredyty API w organizacji Claude Console. Kredyty z planu Max odnawiają się co miesiąc.',
     );
   }
   if (status === 404) {
-    return new AnthropicApiError(status, 'AI_MODEL_NOT_FOUND', 'Wybrany model Claude nie jest dostępny. Zmień model w ustawieniach AI.');
+    return new AiProviderError(status, 'AI_MODEL_NOT_FOUND', 'Wybrany model Claude nie jest dostępny. Zmień model w ustawieniach AI.');
   }
-  if (status === 429) return new AnthropicApiError(status, 'AI_RATE_LIMIT', 'Przekroczono limit zapytań do Claude. Spróbuj za chwilę.');
+  if (status === 429) return new AiProviderError(status, 'AI_RATE_LIMIT', 'Przekroczono limit zapytań do Claude. Spróbuj za chwilę.');
   if (message.includes('prompt is too long') || message.includes('context window')) {
-    return new AnthropicApiError(status, 'POLIAI_TOO_LONG', 'Rozmowa jest za długa dla modelu. Zacznij nową rozmowę.');
+    return new AiProviderError(status, 'POLIAI_TOO_LONG', 'Rozmowa jest za długa dla modelu. Zacznij nową rozmowę.');
   }
-  return new AnthropicApiError(status, 'AI_UPSTREAM', 'Usługa AI jest tymczasowo niedostępna. Spróbuj ponownie za chwilę.');
+  return new AiProviderError(status, 'AI_UPSTREAM', 'Usługa AI jest tymczasowo niedostępna. Spróbuj ponownie za chwilę.');
 }
 
 // Modele sprzed Claude 4.6 nie znaja adaptive thinking - tam reczny budzet (extended thinking).
 const LEGACY_THINKING_MODEL = /(?:^|-)(?:3-[57]|4-[015])(?:-|$)|-4-\d{8}$/;
 
-function thinkingConfig(model: string): Record<string, unknown> {
-  if (LEGACY_THINKING_MODEL.test(model)) return { type: 'enabled', budget_tokens: 4000 };
-  return { type: 'adaptive', display: 'summarized' };
+/**
+ * Konfiguracja myslenia dla zadania czatu (wiadomosci juz po anthropicMessages).
+ * Tryb reczny (`enabled`) wymaga, zeby ostatnia wiadomosc asystenta zadania z mysleniem zaczynala sie
+ * od bloku thinking (docs Anthropic: Thinking with tool use). Petla narzedzi zaczeta u innego
+ * dostawcy (zmiana dostawcy przy oczekujacym zatwierdzeniu) nie ma podpisanego myslenia - wtedy
+ * kontynuujemy z `disabled` zamiast bledu 400 (modele trybu recznego przyjmuja `disabled`).
+ * Tryb adaptive tego wymogu nie ma (przy niezgodnej historii API samo wylacza myslenie), a czesc
+ * nowszych modeli odrzuca `disabled` - tam konfiguracja bez zmian.
+ */
+export function thinkingConfig(model: string, messages: ModelMessage[]): Record<string, unknown> {
+  if (!LEGACY_THINKING_MODEL.test(model)) return { type: 'adaptive', display: 'summarized' };
+  const last = messages[messages.length - 1];
+  const continuesToolTurn =
+    last?.role === 'user' && typeof last.content !== 'string' && last.content.some((b) => b.type === 'tool_result');
+  const assistant = messages.findLast((m) => m.role === 'assistant');
+  const first = assistant && typeof assistant.content !== 'string' ? assistant.content[0] : undefined;
+  if (continuesToolTurn && first?.type !== 'thinking' && first?.type !== 'redacted_thinking') return { type: 'disabled' };
+  return { type: 'enabled', budget_tokens: 4000 };
 }
 
-function errorMessageOf(body: string): string {
-  try {
-    const parsed = JSON.parse(body) as { error?: { message?: unknown } };
-    return typeof parsed.error?.message === 'string' ? parsed.error.message : body;
-  } catch {
-    return body;
-  }
+function headers(apiKey: string): Record<string, string> {
+  return { 'x-api-key': apiKey, 'anthropic-version': ANTHROPIC_VERSION, 'content-type': 'application/json' };
 }
 
 const ModelList = z.object({
   data: z.array(z.object({ id: z.string(), display_name: z.string().optional() })),
 });
 
-export interface AnthropicModel {
-  id: string;
-  display_name: string;
-}
-
-/** GET /v1/models - weryfikuje klucz i zwraca modele dostepne dla niego. Blad = AnthropicApiError. */
-export async function listModels(apiKey: string, signal: AbortSignal): Promise<AnthropicModel[]> {
+async function listModels(apiKey: string, signal: AbortSignal): Promise<ModelInfo[]> {
   const res = await fetch(ANTHROPIC_MODELS_URL, {
     signal,
     headers: { 'x-api-key': apiKey, 'anthropic-version': ANTHROPIC_VERSION },
   });
   const body: unknown = await res.json().catch(() => null);
-  if (!res.ok) throw describeAnthropicError(res.status, errorMessageOf(JSON.stringify(body)));
+  if (!res.ok) throw describeError(res.status, errorMessageOf(JSON.stringify(body)));
   const list = ModelList.safeParse(body);
   return list.success ? list.data.data.map((m) => ({ id: m.id, display_name: m.display_name ?? m.id })) : [];
 }
@@ -179,36 +156,46 @@ function finalizeBlock(b: DraftBlock): ApiBlock | null {
   }
 }
 
-/** Jedno wywolanie modelu ze streamingiem. Zwraca zlozona wiadomosc i stop_reason. */
-export async function streamModel(req: ModelRequest, onEvent: (e: StreamEvent) => void): Promise<ModelResponse> {
-  const lastMessage = req.messages.length - 1;
+/**
+ * Wiadomosci dla Anthropic. Bloki thinking bez podpisu (myslenie innego dostawcy, np. Mistral -
+ * podpis Anthropic nie istnieje) sa pomijane; wiadomosc asystenta zlozona tylko z nich znika
+ * (API laczy sasiednie wiadomosci uzytkownika). Rozmowy prowadzone tylko u Anthropic maja zawsze
+ * podpis - ich wiadomosci przechodza bez zmian.
+ */
+function anthropicMessages(messages: ModelMessage[]): ModelMessage[] {
+  return messages.flatMap((m): ModelMessage[] => {
+    if (typeof m.content === 'string' || !m.content.some((b) => b.type === 'thinking' && !b.signature)) return [m];
+    const content = m.content.filter((b) => b.type !== 'thinking' || b.signature);
+    return content.length > 0 ? [{ role: m.role, content }] : [];
+  });
+}
+
+async function streamChat(req: ChatRequest, onEvent: (e: StreamEvent) => void): Promise<ModelResponse> {
+  const messages = anthropicMessages(req.messages);
+  const lastMessage = messages.length - 1;
   const res = await fetch(ANTHROPIC_URL, {
     method: 'POST',
     signal: req.signal,
-    headers: {
-      'x-api-key': req.apiKey,
-      'anthropic-version': ANTHROPIC_VERSION,
-      'content-type': 'application/json',
-    },
+    headers: headers(req.apiKey),
     body: JSON.stringify({
       model: req.model,
       max_tokens: req.maxTokens,
       stream: true,
-      thinking: thinkingConfig(req.model),
+      thinking: thinkingConfig(req.model, messages),
       // Cache: narzedzia + stala czesc systemu oraz prefiks historii do ostatniej wiadomosci.
       system: [
         { type: 'text', text: req.system.stable, cache_control: { type: 'ephemeral' } },
         { type: 'text', text: req.system.context },
       ],
       tools: req.tools,
-      messages: req.messages.map((m, i) => (i === lastMessage ? withCacheBreakpoint(m) : m)),
+      messages: messages.map((m, i) => (i === lastMessage ? withCacheBreakpoint(m) : m)),
     }),
   });
 
   if (!res.ok || !res.body) {
     const body = await res.text().catch(() => '');
     // Bez body: komunikat walidacji Anthropic potrafi cytowac fragment rozmowy.
-    const err = describeAnthropicError(res.status, errorMessageOf(body));
+    const err = describeError(res.status, errorMessageOf(body));
     console.error('[poliai] Anthropic API error', res.status, err.code);
     throw err;
   }
@@ -274,7 +261,7 @@ export async function streamModel(req: ModelRequest, onEvent: (e: StreamEvent) =
       case 'error': {
         const { error } = StreamError.parse(raw);
         console.error('[poliai] Anthropic stream error', error.type ?? 'unknown');
-        throw describeAnthropicError(error.type === 'overloaded_error' ? 529 : 500, error.message ?? '');
+        throw describeError(error.type === 'overloaded_error' ? 529 : 500, error.message ?? '');
       }
     }
   };
@@ -288,45 +275,15 @@ export async function streamModel(req: ModelRequest, onEvent: (e: StreamEvent) =
   return { content, stopReason, inputTokens };
 }
 
-async function forEachSseEvent(body: ReadableStream<Uint8Array>, handle: (event: unknown) => void): Promise<void> {
-  const decoder = new TextDecoder();
-  let buffer = '';
-  const reader = body.getReader();
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    let sep: number;
-    while ((sep = buffer.indexOf('\n\n')) !== -1) {
-      const frame = buffer.slice(0, sep);
-      buffer = buffer.slice(sep + 2);
-      const data = frame
-        .split('\n')
-        .filter((line) => line.startsWith('data:'))
-        .map((line) => line.slice(5).trimStart())
-        .join('\n');
-      if (data) handle(JSON.parse(data));
-    }
-  }
-}
-
-export interface IntroRequest {
-  apiKey: string;
-  model: string;
-  system: string;
-  prompt: string;
-  signal: AbortSignal;
-}
-
 /**
  * Krotki wstep szybkim modelem (bez myslenia i narzedzi), rownolegle z glownym wywolaniem.
  * Strumieniuje przyrosty tekstu; zwraca pelny tekst.
  */
-export async function streamIntro(req: IntroRequest, onDelta: (text: string) => void): Promise<string> {
+async function streamIntro(req: TextRequest, onDelta: (text: string) => void): Promise<string> {
   const res = await fetch(ANTHROPIC_URL, {
     method: 'POST',
     signal: req.signal,
-    headers: { 'x-api-key': req.apiKey, 'anthropic-version': ANTHROPIC_VERSION, 'content-type': 'application/json' },
+    headers: headers(req.apiKey),
     body: JSON.stringify({
       model: req.model,
       max_tokens: 200,
@@ -339,7 +296,7 @@ export async function streamIntro(req: IntroRequest, onDelta: (text: string) => 
   });
   if (!res.ok || !res.body) {
     const body = await res.text().catch(() => '');
-    throw describeAnthropicError(res.status, errorMessageOf(body));
+    throw describeError(res.status, errorMessageOf(body));
   }
   let text = '';
   await forEachSseEvent(res.body, (raw) => {
@@ -354,30 +311,16 @@ export async function streamIntro(req: IntroRequest, onDelta: (text: string) => 
   return text;
 }
 
-export interface SuggestedAction {
-  label: string;
-  prompt?: string;
-  href?: string;
-}
-
 const ForcedToolResponse = z.object({
   content: z.array(z.object({ type: z.string(), name: z.string().optional(), input: z.unknown().optional() })),
 });
 
-export interface ForcedToolRequest extends IntroRequest {
-  maxTokens: number;
-  tool: AnthropicTool;
-}
-
-/**
- * Strukturalne wyjscie szybkiego modelu: wymuszone wywolanie jednego narzedzia, zwraca jego input
- * (do walidacji przez wolajacego). Bez myslenia i strumieniowania.
- */
-export async function forcedToolCall(req: ForcedToolRequest): Promise<unknown> {
+/** Strukturalne wyjscie szybkiego modelu: wymuszone narzedzie, bez myslenia i strumieniowania. */
+async function forcedToolCall(req: ForcedToolRequest): Promise<unknown> {
   const res = await fetch(ANTHROPIC_URL, {
     method: 'POST',
     signal: req.signal,
-    headers: { 'x-api-key': req.apiKey, 'anthropic-version': ANTHROPIC_VERSION, 'content-type': 'application/json' },
+    headers: headers(req.apiKey),
     body: JSON.stringify({
       model: req.model,
       max_tokens: req.maxTokens,
@@ -390,7 +333,7 @@ export async function forcedToolCall(req: ForcedToolRequest): Promise<unknown> {
     }),
   });
   const body: unknown = await res.json().catch(() => null);
-  if (!res.ok) throw describeAnthropicError(res.status, errorMessageOf(JSON.stringify(body)));
+  if (!res.ok) throw describeError(res.status, errorMessageOf(JSON.stringify(body)));
   return ForcedToolResponse.parse(body).content.find((b) => b.type === 'tool_use' && b.name === req.tool.name)?.input;
 }
 
@@ -399,29 +342,16 @@ const StructuredResponse = z.object({
   content: z.array(z.object({ type: z.string(), text: z.string().optional() })),
 });
 
-export interface StructuredRequest extends IntroRequest {
-  maxTokens: number;
-  /** JSON Schema structured outputs: additionalProperties false, bez maxItems/minimum. */
-  schema: Record<string, unknown>;
-  effort: 'low' | 'medium' | 'high';
-}
-
-export interface StructuredResult {
-  /** Sparsowany JSON odpowiedzi; null gdy brak tekstu albo niepoprawny JSON (np. ucieta odpowiedz). */
-  value: unknown;
-  stopReason: string | null;
-}
-
 /**
- * Odpowiedz glownego modelu jako JSON wg schematu (structured outputs, `output_config.format`).
- * Bez narzedzi i bez parametru thinking: nowsze modele (np. claude-sonnet-5-5) odrzucaja
- * wymuszony tool_choice i thinking "disabled", wiec myslenie zostaje domyslne dla modelu.
+ * Odpowiedz jako JSON wg schematu (structured outputs, `output_config.format`). Bez narzedzi
+ * i bez parametru thinking: nowsze modele (np. claude-sonnet-5-5) odrzucaja wymuszony
+ * tool_choice i thinking "disabled", wiec myslenie zostaje domyslne dla modelu.
  */
-export async function structuredOutput(req: StructuredRequest): Promise<StructuredResult> {
+async function structuredOutput(req: StructuredRequest): Promise<StructuredResult> {
   const res = await fetch(ANTHROPIC_URL, {
     method: 'POST',
     signal: req.signal,
-    headers: { 'x-api-key': req.apiKey, 'anthropic-version': ANTHROPIC_VERSION, 'content-type': 'application/json' },
+    headers: headers(req.apiKey),
     body: JSON.stringify({
       model: req.model,
       max_tokens: req.maxTokens,
@@ -431,7 +361,7 @@ export async function structuredOutput(req: StructuredRequest): Promise<Structur
     }),
   });
   const body: unknown = await res.json().catch(() => null);
-  if (!res.ok) throw describeAnthropicError(res.status, errorMessageOf(JSON.stringify(body)));
+  if (!res.ok) throw describeError(res.status, errorMessageOf(JSON.stringify(body)));
   const parsed = StructuredResponse.parse(body);
   const text = parsed.content.map((b) => (b.type === 'text' ? (b.text ?? '') : '')).join('');
   let value: unknown = null;
@@ -443,74 +373,16 @@ export async function structuredOutput(req: StructuredRequest): Promise<Structur
   return { value, stopReason: parsed.stop_reason ?? null };
 }
 
-const SuggestInput = z.object({
-  actions: z
-    .array(
-      z.object({
-        label: z.string().trim().min(1).max(60),
-        prompt: z.string().trim().min(1).max(500).optional(),
-        href: z.string().max(300).optional(),
-      }),
-    )
-    .max(6),
-});
-
-const SUGGEST_TOOL: AnthropicTool = {
-  name: 'suggest_next_steps',
-  description: 'Zapisuje 2-4 proponowane kolejne kroki dla użytkownika.',
-  input_schema: {
-    type: 'object',
-    properties: {
-      actions: {
-        type: 'array',
-        items: {
-          type: 'object',
-          properties: {
-            label: { type: 'string', description: 'Krótka etykieta przycisku (do 40 znaków)' },
-            prompt: { type: 'string', description: 'Polecenie w 1. osobie, jakby pisał je użytkownik' },
-            href: { type: 'string', description: 'Ścieżka ekranu zaczynająca się od /biuro (zamiast prompt)' },
-          },
-          required: ['label'],
-        },
-      },
-    },
-    required: ['actions'],
-  },
-};
-
-/** Propozycje kolejnych krokow po odpowiedzi. href tylko wewnatrz aplikacji (/biuro), maks. 4. */
-export async function suggestActions(req: IntroRequest): Promise<SuggestedAction[]> {
-  const parsed = SuggestInput.safeParse(await forcedToolCall({ ...req, maxTokens: 600, tool: SUGGEST_TOOL }));
-  if (!parsed.success) return [];
-  return parsed.data.actions
-    .map(({ label, prompt, href }) => ({
-      label,
-      ...(prompt ? { prompt } : {}),
-      ...(!prompt && href?.startsWith('/biuro') ? { href } : {}),
-    }))
-    .filter((a) => a.prompt || a.href)
-    .slice(0, 4);
-}
-
 const MessageResponse = z.object({
   content: z.array(z.object({ type: z.string(), text: z.string().optional() })),
 });
 
-export interface OcrRequest {
-  apiKey: string;
-  model: string;
-  system: string;
-  image: { mediaType: ImageMediaType; data: string };
-  maxTokens: number;
-  signal: AbortSignal;
-}
-
-/** Odczyt tekstu z obrazu szybkim modelem (bez myslenia i strumieniowania). Zwraca tekst odpowiedzi. */
-export async function ocrImage(req: OcrRequest): Promise<string> {
+/** Odczyt tekstu z obrazu (bez myslenia i strumieniowania). */
+async function ocrImage(req: OcrRequest): Promise<string> {
   const res = await fetch(ANTHROPIC_URL, {
     method: 'POST',
     signal: req.signal,
-    headers: { 'x-api-key': req.apiKey, 'anthropic-version': ANTHROPIC_VERSION, 'content-type': 'application/json' },
+    headers: headers(req.apiKey),
     body: JSON.stringify({
       model: req.model,
       max_tokens: req.maxTokens,
@@ -528,7 +400,7 @@ export async function ocrImage(req: OcrRequest): Promise<string> {
     }),
   });
   const body: unknown = await res.json().catch(() => null);
-  if (!res.ok) throw describeAnthropicError(res.status, errorMessageOf(JSON.stringify(body)));
+  if (!res.ok) throw describeError(res.status, errorMessageOf(JSON.stringify(body)));
   return MessageResponse.parse(body)
     .content.map((b) => (b.type === 'text' ? (b.text ?? '') : ''))
     .join('')
@@ -545,3 +417,20 @@ function withCacheBreakpoint(message: ModelMessage): Record<string, unknown> {
     content: content.map((b, i) => (i === lastCacheable ? { ...b, cache_control: { type: 'ephemeral' } } : b)),
   };
 }
+
+export const anthropicProvider: LlmProvider = {
+  id: 'anthropic',
+  defaultModel: 'claude-sonnet-4-6',
+  defaultFastModel: 'claude-haiku-5-5',
+  // Okno kontekstu modeli Claude 4.6+/5.x.
+  contextWindowTokens: 200_000,
+  // Limit 100 obrazow na zadanie; bajty z zapasem do limitu rozmiaru zadania (base64 = +33%).
+  imageBudget: { count: 60, bytes: 18 * 1024 * 1024 },
+  streamChat,
+  streamIntro,
+  forcedToolCall,
+  structuredOutput,
+  ocrImage,
+  listModels,
+  describeError,
+};

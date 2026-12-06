@@ -1,9 +1,10 @@
 // System prompt i narzedzia PoliAI. Narzedzia = rejestr MCP (te same role, zakresy danych i audyt).
 // Wstep i przyciski kolejnych krokow pisze szybki model (AiSettings.fastModel) obok glownego.
 
+import { z } from 'zod';
 import type { McpAuthContext, McpRole } from '../auth.js';
 import { listTools } from '../tools/index.js';
-import type { AnthropicTool } from './anthropic.js';
+import type { LlmProvider, TextRequest, ToolSpec } from './providers/types.js';
 import type { ApiMessage } from './conversation.js';
 import { PAST_CONVERSATIONS_DEF, PAST_CONVERSATIONS_TOOL } from './memory.js';
 import { getSiteIdentity, mpForms, type MpGender } from '../siteIdentity.js';
@@ -32,7 +33,7 @@ const PAGE_LABELS: [prefix: string, label: string][] = [
   ['/biuro', 'Pulpit'],
 ];
 
-export function buildTools(ctx: McpAuthContext): AnthropicTool[] {
+export function buildTools(ctx: McpAuthContext): ToolSpec[] {
   const mcp = listTools(ctx).map((t) => ({ name: t.name, description: t.description, input_schema: t.inputSchema }));
   return [...mcp, PAST_CONVERSATIONS_DEF];
 }
@@ -158,4 +159,59 @@ Na podstawie pytania użytkownika i odpowiedzi PoliAI zapisz 2-4 trafne, konkret
 
 export function buildSuggestPrompt(messages: ApiMessage[]): string {
   return `${transcript(messages, 6, 2500)}\n\nZaproponuj kolejne kroki.`;
+}
+
+export interface SuggestedAction {
+  label: string;
+  prompt?: string;
+  href?: string;
+}
+
+const SuggestInput = z.object({
+  actions: z
+    .array(
+      z.object({
+        label: z.string().trim().min(1).max(60),
+        prompt: z.string().trim().min(1).max(500).optional(),
+        href: z.string().max(300).optional(),
+      }),
+    )
+    .max(6),
+});
+
+const SUGGEST_TOOL: ToolSpec = {
+  name: 'suggest_next_steps',
+  description: 'Zapisuje 2-4 proponowane kolejne kroki dla użytkownika.',
+  input_schema: {
+    type: 'object',
+    properties: {
+      actions: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            label: { type: 'string', description: 'Krótka etykieta przycisku (do 40 znaków)' },
+            prompt: { type: 'string', description: 'Polecenie w 1. osobie, jakby pisał je użytkownik' },
+            href: { type: 'string', description: 'Ścieżka ekranu zaczynająca się od /biuro (zamiast prompt)' },
+          },
+          required: ['label'],
+        },
+      },
+    },
+    required: ['actions'],
+  },
+};
+
+/** Propozycje kolejnych krokow po odpowiedzi (szybki model, wymuszone narzedzie). href tylko wewnatrz aplikacji (/biuro), maks. 4. */
+export async function suggestActions(llm: LlmProvider, req: TextRequest): Promise<SuggestedAction[]> {
+  const parsed = SuggestInput.safeParse(await llm.forcedToolCall({ ...req, maxTokens: 600, tool: SUGGEST_TOOL }));
+  if (!parsed.success) return [];
+  return parsed.data.actions
+    .map(({ label, prompt, href }) => ({
+      label,
+      ...(prompt ? { prompt } : {}),
+      ...(!prompt && href?.startsWith('/biuro') ? { href } : {}),
+    }))
+    .filter((a) => a.prompt || a.href)
+    .slice(0, 4);
 }

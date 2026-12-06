@@ -27,12 +27,15 @@ import { cn } from '@/lib/utils';
 import { useAuth } from '@/contexts/AuthContext';
 
 import {
-  useGRCampaigns,
-  useGRFromFields,
-  useGetResponseSettings,
+  newsletterProviderLabel,
+  newsletterTargetDefaults,
+  useNewsletterLists,
+  useNewsletterSenders,
+  useNewsletterSettings,
+  useNewsletterStatus,
   useSendNewsletter,
   useSendTestNewsletter,
-} from '@/hooks/useGetResponse';
+} from '@/hooks/useNewsletter';
 import { useNewsletterDefaults } from '@/hooks/useNewsletterDefaults';
 import { useSiteContent } from '@/hooks/useSiteContent';
 import { DEFAULT_SITE_IDENTITY } from '@/lib/siteContent';
@@ -76,13 +79,21 @@ const BLOCK_LABELS: Record<'header' | 'footer', string> = { header: 'Nagłówek'
 export function NewsletterEditorDialog({ open, onClose, duplicateFrom }: Props) {
   const { profile } = useAuth();
   const userId = profile?.id ?? null;
-  const settingsQ = useGetResponseSettings();
+  // Ustawienia czyta tylko Poseł (RLS) - pozostali wybierają listę i nadawcę ręcznie.
+  const settingsQ = useNewsletterSettings();
+  const statusQ = useNewsletterStatus(open);
+  // Dostawcę rozstrzyga serwer (check_status); do tego czasu - wybór z ustawień.
+  const provider = statusQ.data?.provider ?? settingsQ.data?.provider ?? null;
+  const providerLabel = newsletterProviderLabel(provider);
+  const targetDefaults = newsletterTargetDefaults(settingsQ.data, provider);
   const defaultsQ = useNewsletterDefaults();
   const siteQ = useSiteContent();
   // Dane posła do nagłówka i klauzuli RODO (site_identity); przed wczytaniem / przy błędzie - neutralne.
   const identity = siteQ.data?.identity ?? DEFAULT_SITE_IDENTITY;
-  const campaignsQ = useGRCampaigns(open);
-  const fromFieldsQ = useGRFromFields(open);
+  const listsQ = useNewsletterLists(open);
+  const sendersQ = useNewsletterSenders(open);
+  /** Nadawcy GetResponse (from-fields); Resend nadawców nie ma - adres z ustawień. */
+  const senders = sendersQ.data?.senders ?? [];
   const consentCountQ = useNewsletterConsentCount();
   const sendMut = useSendNewsletter();
   const sendTestMut = useSendTestNewsletter();
@@ -95,7 +106,7 @@ export function NewsletterEditorDialog({ open, onClose, duplicateFrom }: Props) 
   const [active, setActive] = useState<PreviewBlockKey | null>(null);
   const [scrollPreview, setScrollPreview] = useState(false);
   const [selectedListId, setSelectedListId] = useState('');
-  const [selectedFromFieldId, setSelectedFromFieldId] = useState('');
+  const [selectedSenderId, setSelectedSenderId] = useState('');
   const [testEmail, setTestEmail] = useState('');
   const [testSentTo, setTestSentTo] = useState<string | null>(null);
   const [confirmOpen, setConfirmOpen] = useState(false);
@@ -127,10 +138,7 @@ export function NewsletterEditorDialog({ open, onClose, duplicateFrom }: Props) 
           nd?.footer_office_name ||
           (identity.mp_name_genitive ? `Biuro Poselskie ${identity.mp_name_genitive}` : DEFAULT_TEMPLATE.footer.office_name),
         office_address: nd?.footer_office_address || DEFAULT_TEMPLATE.footer.office_address,
-        contact_email:
-          nd?.footer_contact_email ||
-          settingsQ.data?.from_email ||
-          DEFAULT_TEMPLATE.footer.contact_email,
+        contact_email: nd?.footer_contact_email || targetDefaults.fromEmail || DEFAULT_TEMPLATE.footer.contact_email,
         privacy_url: nd?.footer_privacy_url || DEFAULT_TEMPLATE.footer.privacy_url,
         social_x: nd?.footer_social_x || DEFAULT_TEMPLATE.footer.social_x,
         social_facebook: nd?.footer_social_facebook || DEFAULT_TEMPLATE.footer.social_facebook,
@@ -139,7 +147,7 @@ export function NewsletterEditorDialog({ open, onClose, duplicateFrom }: Props) 
         social_youtube: nd?.footer_social_youtube || DEFAULT_TEMPLATE.footer.social_youtube,
       },
     };
-  }, [defaultsQ.data, settingsQ.data?.from_email, identity.mp_name_genitive]);
+  }, [defaultsQ.data, targetDefaults.fromEmail, identity.mp_name_genitive]);
 
   const form = useForm<NewsletterTemplate>({
     resolver: zodFormResolver(newsletterTemplateSchema),
@@ -187,10 +195,10 @@ export function NewsletterEditorDialog({ open, onClose, duplicateFrom }: Props) 
     setScrollPreview(false);
     setStep('edit');
     setTestSentTo(null);
-    setSelectedListId(settingsQ.data?.default_list_id ?? '');
-    setSelectedFromFieldId(settingsQ.data?.from_field_id ?? '');
+    setSelectedListId(targetDefaults.listId);
+    setSelectedSenderId(targetDefaults.senderId);
     setTestEmail(profile?.email ?? '');
-  }, [open, defaultsReady, freshValues, duplicateFrom, userId, form, settingsQ.data?.default_list_id, settingsQ.data?.from_field_id, profile?.email]);
+  }, [open, defaultsReady, freshValues, duplicateFrom, userId, form, targetDefaults.listId, targetDefaults.senderId, profile?.email]);
 
   // Autozapis szkicu (debounce) - zmiany od użytkownika, nie reset formularza.
   useEffect(() => {
@@ -267,11 +275,12 @@ export function NewsletterEditorDialog({ open, onClose, duplicateFrom }: Props) 
   }, handleInvalid);
 
   const resolveTargets = () => ({
-    listId: selectedListId || settingsQ.data?.default_list_id || '',
-    fromFieldId: selectedFromFieldId || settingsQ.data?.from_field_id || '',
+    listId: selectedListId || targetDefaults.listId,
+    senderId: senders.length > 0 ? selectedSenderId || targetDefaults.senderId : '',
   });
 
-  const requireTargets = () => {
+  /** `forTest`: wysyłka testowa przez Resend idzie na jeden adres bez segmentu (GR dodaje adres do listy). */
+  const requireTargets = (forTest = false) => {
     // Nagłówek i klauzula RODO muszą wskazywać posła - bez danych z bazy kampania nie wychodzi do listy.
     if (!siteQ.data?.identity.mp_name) {
       toast.error('Brak danych posła', {
@@ -282,11 +291,11 @@ export function NewsletterEditorDialog({ open, onClose, duplicateFrom }: Props) 
       return null;
     }
     const targets = resolveTargets();
-    if (!targets.listId) {
+    if (!targets.listId && !(forTest && provider === 'resend')) {
       toast.error('Wybierz listę odbiorców');
       return null;
     }
-    if (!targets.fromFieldId) {
+    if (senders.length > 0 && !targets.senderId) {
       toast.error('Wybierz adres nadawcy');
       return null;
     }
@@ -347,17 +356,17 @@ export function NewsletterEditorDialog({ open, onClose, duplicateFrom }: Props) 
     const values = form.getValues();
     try {
       const mail = await prepareMail(values);
-      // Strona posła: wersja online musi być opublikowana przed wysyłką (getresponse-proxy to sprawdza).
+      // Strona posła: wersja online musi być opublikowana przed wysyłką (newsletter-proxy to sprawdza).
       if (publicSiteUrl) await publication.publish(mail.issueId);
-      // Proxy po sukcesie w GetResponse sam oznacza wydanie jako wysłane (status/sent_at zmienia tylko serwer).
+      // Proxy po sukcesie u dostawcy sam oznacza wydanie jako wysłane (status/sent_at zmienia tylko serwer).
       const result = await sendMut.mutateAsync({
+        issue_id: mail.issueId,
         name: campaignNameFor(values),
         subject: values.subject,
         html: mail.html,
         plain: mail.plain,
         list_id: targets.listId,
-        from_field_id: targets.fromFieldId,
-        issue_id: mail.issueId,
+        sender_id: targets.senderId || undefined,
       });
       if (result.issue_marked === false) {
         toast.warning('Newsletter wysłany, ale nie trafił do archiwum wydań');
@@ -367,7 +376,7 @@ export function NewsletterEditorDialog({ open, onClose, duplicateFrom }: Props) 
         clearDraft(userId);
         saveLayout(userId, values.sections);
       }
-      toast.success('Kampania wysłana do GetResponse', {
+      toast.success(`Kampania wysłana przez ${newsletterProviderLabel(result.provider)}`, {
         description: 'Sprawdź status w liście kampanii.',
       });
       setConfirmOpen(false);
@@ -396,19 +405,18 @@ export function NewsletterEditorDialog({ open, onClose, duplicateFrom }: Props) 
       toast.error('Podaj adres e-mail testowy');
       return;
     }
-    const targets = requireTargets();
+    const targets = requireTargets(true);
     if (!targets) return;
     const values = form.getValues();
     try {
       const mail = await prepareMail(values);
       await sendTestMut.mutateAsync({
-        test_email: email,
-        name: campaignNameFor(values),
+        email,
         subject: values.subject,
         html: mail.html,
         plain: mail.plain,
         list_id: targets.listId,
-        from_field_id: targets.fromFieldId,
+        sender_id: targets.senderId || undefined,
       });
       setTestSentTo(email);
       toast.success('Mail testowy wysłany', { description: `Sprawdź skrzynkę: ${email}` });
@@ -423,10 +431,13 @@ export function NewsletterEditorDialog({ open, onClose, duplicateFrom }: Props) 
     }
   };
 
-  const { listId, fromFieldId } = resolveTargets();
-  const listName = campaignsQ.data?.find((c) => c.campaignId === listId)?.name;
+  const { listId, senderId } = resolveTargets();
+  const listName = listsQ.data?.find((l) => l.id === listId)?.name;
   const senderName =
-    fromFieldsQ.data?.find((f) => f.fromFieldId === fromFieldId)?.name || form.getValues('footer.office_name') || '';
+    senders.find((s) => s.id === senderId)?.name ||
+    targetDefaults.fromName ||
+    form.getValues('footer.office_name') ||
+    '';
   const consentCount = consentCountQ.data ?? null;
   // Zapis wersji online (i publikacja na stronie posła) poprzedza wysyłkę - blokujemy przyciski także na ten czas.
   const publishing = publication.phase !== null;
@@ -505,14 +516,15 @@ export function NewsletterEditorDialog({ open, onClose, duplicateFrom }: Props) 
               <SendStep
                 values={form.getValues()}
                 onFix={(key) => selectBlock(key)}
+                provider={provider}
                 selectedListId={selectedListId}
                 onListChange={setSelectedListId}
-                selectedFromFieldId={selectedFromFieldId}
-                onFromFieldChange={setSelectedFromFieldId}
-                campaigns={campaignsQ.data ?? []}
-                campaignsLoading={campaignsQ.isLoading}
-                fromFields={fromFieldsQ.data ?? []}
-                fromFieldsLoading={fromFieldsQ.isLoading}
+                selectedSenderId={selectedSenderId}
+                onSenderChange={setSelectedSenderId}
+                lists={listsQ.data ?? []}
+                listsLoading={listsQ.isLoading}
+                senders={senders}
+                sendersLoading={sendersQ.isLoading}
                 campaignName={campaignNameFor(form.getValues())}
                 consentCount={consentCount}
                 testEmail={testEmail}
@@ -580,7 +592,7 @@ export function NewsletterEditorDialog({ open, onClose, duplicateFrom }: Props) 
                 <div className="space-y-2">
                   <p>
                     <span className="font-medium text-foreground">„{form.getValues('subject')}”</span> trafi do listy{' '}
-                    <span className="font-medium text-foreground">{listName ?? 'wybranej w GetResponse'}</span>
+                    <span className="font-medium text-foreground">{listName ?? `wybranej u ${providerLabel}`}</span>
                     {consentCount !== null && (
                       <> (w ePośle {pluralize(consentCount, 'kontakt', 'kontakty', 'kontaktów')} ze zgodą)</>
                     )}
@@ -590,7 +602,7 @@ export function NewsletterEditorDialog({ open, onClose, duplicateFrom }: Props) 
                   {publicSiteUrl && (
                     <p>
                       Najpierw wersja online zostanie opublikowana na stronie posła (zwykle 1-3 min), potem kampania
-                      trafi do GetResponse. Po zgłoszeniu publikacji treści wydania nie można już zmienić.
+                      trafi do {providerLabel}. Po zgłoszeniu publikacji treści wydania nie można już zmienić.
                     </p>
                   )}
                   {publication.phase && (

@@ -3,19 +3,19 @@ import type { PulseLevel } from '@/integrations/supabase/types';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-/** Minimalny kształt newslettera z GetResponse API v3 (`GET /newsletters`). */
-export interface GrNewsletterLike {
-  newsletterId: string;
-  name?: string;
-  subject?: string;
-  status?: string;
-  sendOn?: string;
-  sendMetrics?: { status?: string };
+/** Wysyłka z historii dostawcy (`list_newsletters` newsletter-proxy, kształt znormalizowany). */
+export interface HistorySendLike {
+  id: string;
+  /** Tylko dla faktycznie wysłanych (adapter dostawcy rozstrzyga, co jest wysłane). */
+  sent_at: string | null;
+  /** Wysyłka testowa ([TEST]) - nie liczy się do reguły. */
+  is_test: boolean;
 }
 
 /** Wydanie wysłane z aplikacji (`newsletter_issues`, status 'sent'). */
 export interface SentIssueLike {
-  gr_newsletter_id: string | null;
+  provider: string | null;
+  provider_newsletter_id: string | null;
   sent_at: string | null;
 }
 
@@ -25,47 +25,33 @@ export interface NewsletterSends {
   sentLast14Days: number;
 }
 
-const FAILED_STATUSES = new Set(['draft', 'failed', 'error', 'canceled', 'cancelled']);
-const TEST_PREFIX = '[TEST]';
-
 /**
- * Czy newsletter z GR został faktycznie wysłany. GR v3 nie zwraca statusu 'sent':
- * `status` newslettera to stan zasobu (np. 'enabled'), a postęp wysyłki jest w
- * `sendMetrics.status` ('scheduled' | 'in_progress' | 'finished'). Bez sendMetrics
- * wysłany = `sendOn` w przeszłości. Wysyłki testowe (prefiks [TEST]) pomijamy.
- */
-export function isGrNewsletterSent(n: GrNewsletterLike, now: number): boolean {
-  if (n.name?.startsWith(TEST_PREFIX) || n.subject?.startsWith(TEST_PREFIX)) return false;
-  if (FAILED_STATUSES.has((n.status ?? '').toLowerCase())) return false;
-  const metrics = n.sendMetrics?.status?.toLowerCase();
-  if (metrics) return metrics === 'finished' || metrics === 'in_progress';
-  const time = n.sendOn ? new Date(n.sendOn).getTime() : Number.NaN;
-  return !Number.isNaN(time) && time <= now;
-}
-
-/**
- * Ocena reguły "wysyłka co tydzień" z obu źródeł: historii GR (także wysyłki zrobione
- * bezpośrednio w GetResponse) i wydań wysłanych z aplikacji. Ta sama wysyłka w obu
- * źródłach (gr_newsletter_id) liczona raz. `null` = żadne źródło niedostępne.
+ * Ocena reguły "wysyłka co tydzień" z obu źródeł: historii aktywnego dostawcy (także wysyłki
+ * zrobione bezpośrednio w jego panelu) i wydań wysłanych z aplikacji (wszyscy dostawcy).
+ * Ta sama wysyłka w obu źródłach (`${provider}:${id}`) liczona raz. `null` = żadne źródło
+ * niedostępne.
  */
 export function evaluateNewsletterSends(
-  grNewsletters: GrNewsletterLike[] | undefined,
+  history: { provider: string; newsletters: HistorySendLike[] } | undefined,
   issues: SentIssueLike[] | undefined,
   now: number,
 ): NewsletterSends | null {
-  if (!grNewsletters && !issues) return null;
+  if (!history && !issues) return null;
 
   const sends = new Map<string, number>();
-  for (const n of grNewsletters ?? []) {
-    if (!isGrNewsletterSent(n, now)) continue;
-    const time = n.sendOn ? new Date(n.sendOn).getTime() : Number.NaN;
-    if (!Number.isNaN(time)) sends.set(`gr:${n.newsletterId}`, time);
+  for (const n of history?.newsletters ?? []) {
+    if (n.is_test || !n.sent_at) continue;
+    const time = new Date(n.sent_at).getTime();
+    if (!Number.isNaN(time) && time <= now) sends.set(`${history?.provider}:${n.id}`, time);
   }
   for (const issue of issues ?? []) {
     const time = issue.sent_at ? new Date(issue.sent_at).getTime() : Number.NaN;
     if (Number.isNaN(time)) continue;
-    const key = issue.gr_newsletter_id ? `gr:${issue.gr_newsletter_id}` : `issue:${issue.sent_at}`;
-    // Wysyłka w GR może mieć sendOn = null tuż po utworzeniu - wtedy bierzemy sent_at.
+    const key =
+      issue.provider && issue.provider_newsletter_id
+        ? `${issue.provider}:${issue.provider_newsletter_id}`
+        : `issue:${issue.sent_at}`;
+    // Wysyłka u dostawcy może nie mieć jeszcze sent_at tuż po utworzeniu - wtedy bierzemy wydanie.
     if (!sends.has(key)) sends.set(key, time);
   }
 

@@ -44,7 +44,7 @@ const RULES: { label: string; text: string }[] = [
     text: 'Wgrane interpelacje; zaakceptowana niewysłana po terminie = osłabienie (ponad 3 dni = duży spadek); uwagi bez poprawek ponad 3 dni = osłabienie (ponad 7 dni = duży spadek).',
   },
   { label: 'Budżet biura', text: 'Wpisy wydatków; ostatni wpis ponad 30 dni temu = osłabienie, ponad 60 dni = duży spadek.' },
-  { label: 'Newsletter', text: 'Wysyłka co tydzień (GetResponse): ostatnia ponad 7 dni temu = osłabienie, ponad 14 dni albo brak = duży spadek.' },
+  { label: 'Newsletter', text: 'Wysyłka co tydzień (z aplikacji i u dostawcy newslettera): ostatnia ponad 7 dni temu = osłabienie, ponad 14 dni albo brak = duży spadek.' },
 ];
 
 export default function PulsBiura() {
@@ -150,7 +150,7 @@ export default function PulsBiura() {
                   </div>
                   <PulseDetails
                     pulse={r.pulse}
-                    grUnavailable={r.module === 'newsletter' && pulseQ.grUnavailable}
+                    providerUnavailable={r.module === 'newsletter' && pulseQ.providerUnavailable}
                   />
                 </div>
               </div>
@@ -185,7 +185,7 @@ export default function PulsBiura() {
   );
 }
 
-function PulseDetails({ pulse, grUnavailable }: { pulse?: ModulePulse; grUnavailable: boolean }) {
+function PulseDetails({ pulse, providerUnavailable }: { pulse?: ModulePulse; providerUnavailable: boolean }) {
   // Wiersze renderują się dopiero po załadowaniu, więc brak sygnału = brak danych z obszaru.
   if (!pulse) return <p className="text-xs text-muted-foreground">Sygnał pojawi się po zebraniu pierwszych danych.</p>;
 
@@ -211,8 +211,8 @@ function PulseDetails({ pulse, grUnavailable }: { pulse?: ModulePulse; grUnavail
         <p className="text-muted-foreground">Brak sygnałów zaniedbań.</p>
       )}
       {activity && <p className="text-muted-foreground">{activity}</p>}
-      {grUnavailable && (
-        <p className="text-muted-foreground">Integracja GetResponse nieaktywna - liczone są tylko wysyłki z aplikacji.</p>
+      {providerUnavailable && (
+        <p className="text-muted-foreground">Integracja newslettera nieaktywna - liczone są tylko wysyłki z aplikacji.</p>
       )}
       {pulse.owner_activity && pulse.owner_activity.length > 0 && (
         <p className="text-muted-foreground">

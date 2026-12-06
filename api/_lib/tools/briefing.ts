@@ -1,6 +1,6 @@
 import { getServiceClient } from '../supabase.js';
 import { DbError } from '../log-safe.js';
-import { instanceFlags } from '../instance.js';
+import { fetchNewsletterSends } from '../newsletter/history.js';
 import { applyDataScope } from '../access.js';
 import { isPoselRole, type McpAuthContext } from '../auth.js';
 import { getSiteIdentity, mpForms, type MpForms } from '../siteIdentity.js';
@@ -57,8 +57,6 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 // = oslabienie, > 14 dni albo brak = duzy spadek.
 const NEWSLETTER_WARNING_DAYS = 7;
 const NEWSLETTER_CRITICAL_DAYS = 14;
-const GR_NEWSLETTERS_URL = 'https://api.getresponse.com/v3/newsletters';
-const GR_TIMEOUT_MS = 5_000;
 const KAMPANIE_PATH = '/biuro/kontakty?widok=kampanie';
 // Opiekun z najwyzej tyloma dniami aktywnosci w 14 dniach obniza sygnal obszaru (module_owner_activity).
 const LOW_ACTIVITY_DAYS = 3;
@@ -130,74 +128,17 @@ type CaseRow = {
 };
 
 // Wysylki newslettera z dwoch zrodel (jak src/lib/newsletterSends.utils.ts):
-// - historia GetResponse (klucz getresponse_api_key w Vault przez service_get_secrets, jak getresponse-proxy),
-//   takze wysylki zrobione bezposrednio w GR;
+// - historia aktywnego dostawcy newslettera (fetchNewsletterSends: GetResponse albo Resend),
+//   takze wysylki zrobione bezposrednio u dostawcy; bez wysylek testowych;
 // - wydania wyslane z aplikacji (newsletter_issues, status 'sent').
-// GR v3 nie zwraca statusu 'sent': postep wysylki jest w sendMetrics.status
-// ('scheduled' | 'in_progress' | 'finished'); bez sendMetrics wyslany = sendOn w przeszlosci.
-// Wysylki testowe ([TEST]) pomijane. null = oba zrodla niedostepne.
-const NEWSLETTER_FAILED_STATUSES = new Set(['draft', 'failed', 'error', 'canceled', 'cancelled']);
-
-function grSendTimes(body: unknown[], now: number): Map<string, number> {
-  const sends = new Map<string, number>();
-  for (const item of body) {
-    if (typeof item !== 'object' || item === null) continue;
-    const n = item as {
-      newsletterId?: unknown;
-      name?: unknown;
-      subject?: unknown;
-      status?: unknown;
-      sendOn?: unknown;
-      sendMetrics?: { status?: unknown } | null;
-    };
-    if (typeof n.newsletterId !== 'string' || typeof n.sendOn !== 'string') continue;
-    if (
-      (typeof n.name === 'string' && n.name.startsWith('[TEST]')) ||
-      (typeof n.subject === 'string' && n.subject.startsWith('[TEST]'))
-    ) {
-      continue;
-    }
-    if (typeof n.status === 'string' && NEWSLETTER_FAILED_STATUSES.has(n.status.toLowerCase())) continue;
-    const time = new Date(n.sendOn).getTime();
-    if (Number.isNaN(time)) continue;
-    const metrics = typeof n.sendMetrics?.status === 'string' ? n.sendMetrics.status.toLowerCase() : null;
-    const sent = metrics ? metrics === 'finished' || metrics === 'in_progress' : time <= now;
-    if (sent) sends.set(`gr:${n.newsletterId}`, time);
-  }
-  return sends;
-}
-
-async function fetchGrNewsletters(): Promise<unknown[] | null> {
-  // INSTANCE_GETRESPONSE=off: bez zapytań do GetResponse (sygnał tylko z newsletter_issues).
-  if (!instanceFlags().getresponse) return null;
-  try {
-    const { data, error } = await getServiceClient().rpc('service_get_secrets', { p_keys: ['getresponse_api_key'] });
-    if (error) return null;
-    const row = ((data ?? []) as { key: string; value: string }[]).find((r) => r.key === 'getresponse_api_key');
-    const apiKey = row?.value.trim() ?? '';
-    if (!apiKey) return null;
-
-    const params = new URLSearchParams({
-      'sort[sendOn]': 'desc',
-      perPage: '20',
-      fields: 'newsletterId,name,subject,status,sendOn,sendMetrics',
-    });
-    const res = await fetch(`${GR_NEWSLETTERS_URL}?${params}`, {
-      headers: { 'X-Auth-Token': `api-key ${apiKey}`, Accept: 'application/json' },
-      signal: AbortSignal.timeout(GR_TIMEOUT_MS),
-    });
-    if (!res.ok) return null;
-    const body: unknown = await res.json();
-    return Array.isArray(body) ? body : null;
-  } catch {
-    return null;
-  }
-}
-
-async function fetchSentIssues(): Promise<{ gr_newsletter_id: string | null; sent_at: string | null }[] | null> {
+// Ta sama wysylka w obu zrodlach (provider:provider_newsletter_id) liczona raz.
+// null = oba zrodla niedostepne.
+async function fetchSentIssues(): Promise<
+  { provider: string | null; provider_newsletter_id: string | null; sent_at: string | null }[] | null
+> {
   const { data, error } = await getServiceClient()
     .from('newsletter_issues')
-    .select('gr_newsletter_id, sent_at')
+    .select('provider, provider_newsletter_id, sent_at')
     .eq('status', 'sent')
     .order('sent_at', { ascending: false })
     .limit(50);
@@ -205,15 +146,21 @@ async function fetchSentIssues(): Promise<{ gr_newsletter_id: string | null; sen
 }
 
 async function newsletterSends(): Promise<NewsletterSends | null> {
-  const [grNewsletters, issues] = await Promise.all([fetchGrNewsletters(), fetchSentIssues()]);
-  if (!grNewsletters && !issues) return null;
+  const [history, issues] = await Promise.all([fetchNewsletterSends(), fetchSentIssues()]);
+  if (!history && !issues) return null;
 
   const now = Date.now();
-  const sends = grSendTimes(grNewsletters ?? [], now);
+  const sends = new Map<string, number>();
+  if (history) {
+    for (const send of history.sends) sends.set(`${history.provider}:${send.id}`, new Date(send.sent_at).getTime());
+  }
   for (const issue of issues ?? []) {
     const time = issue.sent_at ? new Date(issue.sent_at).getTime() : Number.NaN;
     if (Number.isNaN(time)) continue;
-    const key = issue.gr_newsletter_id ? `gr:${issue.gr_newsletter_id}` : `issue:${issue.sent_at}`;
+    const key =
+      issue.provider && issue.provider_newsletter_id
+        ? `${issue.provider}:${issue.provider_newsletter_id}`
+        : `issue:${issue.sent_at}`;
     if (!sends.has(key)) sends.set(key, time);
   }
 
@@ -467,7 +414,7 @@ async function poselBriefing(ctx: McpAuthContext, days: number) {
     steps.push(`Brak wydarzeń w kalendarzu na najbliższe ${days} dni - zaplanuj spotkania przez events_create.`);
   }
   if (pulse.notes.wysylki_newslettera) {
-    steps.push('Historia wysyłek newslettera z GetResponse jest niedostępna - sygnał newslettera opiera się tylko na aktywności opiekuna.');
+    steps.push('Historia wysyłek newslettera jest niedostępna - sygnał newslettera opiera się tylko na aktywności opiekuna.');
   }
   if (steps.length === 0) steps.push('Biuro działa w normie - brak pilnych decyzji i zaległości.');
 

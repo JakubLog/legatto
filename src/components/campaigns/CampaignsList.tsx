@@ -16,43 +16,38 @@ import {
 } from '@/components/ui/alert-dialog';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
-import type { GrNewsletter } from '@/hooks/useGetResponse';
-import { useDeleteNewsletter } from '@/hooks/useGetResponse';
+import {
+  newsletterProviderLabel,
+  useDeleteNewsletter,
+  type NewsletterHistoryItem,
+  type NewsletterSendStatus,
+} from '@/hooks/useNewsletter';
 import { newsletterWebUrl, type NewsletterIssueSummary } from '@/hooks/useNewsletterIssues';
 import { usePublicSiteUrl } from '@/hooks/useSitePublish';
+import type { NewsletterProviderId } from '@/lib/integration-providers';
 import { cn } from '@/lib/utils';
 
 interface Props {
-  newsletters: GrNewsletter[];
+  /** Aktywny dostawca (z check_status) - historia i usuwanie dotyczą jego konta. */
+  provider: NewsletterProviderId | null;
+  newsletters: NewsletterHistoryItem[];
   isLoading: boolean;
   error: Error | null;
   /** Akcja pustego stanu (tylko gdy użytkownik może tworzyć kampanie). */
   onCreate?: () => void;
-  /** Wydania wysłane z aplikacji po id newslettera GR - wersja online i duplikowanie. */
-  issuesByGrId?: Record<string, NewsletterIssueSummary>;
+  /** Wydania wysłane z aplikacji po `${provider}:${provider_newsletter_id}` - wersja online i duplikowanie. */
+  issuesByKey?: Record<string, NewsletterIssueSummary>;
   onDuplicate?: (issue: NewsletterIssueSummary) => void;
   duplicatingId?: string | null;
   /** Na telefonie lista bez operacji modyfikujących kampanie. */
   readOnly?: boolean;
 }
 
-const STATUS_STYLES: Record<string, { label: string; dot: string; pill: string; pulse?: boolean }> = {
+const STATUS_STYLES: Record<NewsletterSendStatus, { label: string; dot: string; pill: string; pulse?: boolean }> = {
   sent: {
     label: 'Wysłana',
     dot: 'bg-emerald-500',
     pill: 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400',
-  },
-  enqueued: {
-    label: 'W kolejce',
-    dot: 'bg-amber-500',
-    pill: 'bg-amber-500/10 text-amber-700 dark:text-amber-400',
-    pulse: true,
-  },
-  processing: {
-    label: 'W trakcie',
-    dot: 'bg-amber-500',
-    pill: 'bg-amber-500/10 text-amber-700 dark:text-amber-400',
-    pulse: true,
   },
   sending: {
     label: 'W trakcie',
@@ -62,16 +57,12 @@ const STATUS_STYLES: Record<string, { label: string; dot: string; pill: string; 
   },
   scheduled: { label: 'Zaplanowana', dot: 'bg-sky-500', pill: 'bg-sky-500/10 text-sky-700 dark:text-sky-400' },
   draft: { label: 'Szkic', dot: 'bg-muted-foreground/60', pill: 'bg-muted text-muted-foreground' },
-  failed: { label: 'Błąd', dot: 'bg-destructive', pill: 'bg-destructive/10 text-destructive' },
-  error: { label: 'Błąd', dot: 'bg-destructive', pill: 'bg-destructive/10 text-destructive' },
+  unknown: { label: 'Nieznany', dot: 'bg-muted-foreground/60', pill: 'bg-muted text-muted-foreground' },
 };
 
-function StatusPill({ status, className }: { status?: string; className?: string }) {
-  const style = STATUS_STYLES[(status ?? '').toLowerCase()] ?? {
-    label: status ?? '?',
-    dot: 'bg-muted-foreground/60',
-    pill: 'bg-muted text-muted-foreground',
-  };
+function StatusPill({ status, className }: { status: NewsletterSendStatus; className?: string }) {
+  const style = STATUS_STYLES[status] ?? STATUS_STYLES.unknown;
+
   return (
     <span
       className={cn(
@@ -86,7 +77,7 @@ function StatusPill({ status, className }: { status?: string; className?: string
   );
 }
 
-function formatDate(value?: string) {
+function formatDate(value: string | null) {
   if (!value) return '—';
   try {
     return format(new Date(value), 'd MMM yyyy, HH:mm', { locale: pl });
@@ -96,24 +87,26 @@ function formatDate(value?: string) {
 }
 
 export function CampaignsList({
+  provider,
   newsletters,
   isLoading,
   error,
   onCreate,
-  issuesByGrId = {},
+  issuesByKey = {},
   onDuplicate,
   duplicatingId = null,
   readOnly = false,
 }: Props) {
   const deleteMut = useDeleteNewsletter();
   const publicSiteUrl = usePublicSiteUrl().data ?? '';
-  const [toDelete, setToDelete] = useState<GrNewsletter | null>(null);
+  const [toDelete, setToDelete] = useState<NewsletterHistoryItem | null>(null);
+  const providerLabel = newsletterProviderLabel(provider);
 
   const handleDelete = async () => {
     if (!toDelete) return;
     try {
-      await deleteMut.mutateAsync(toDelete.newsletterId);
-      toast.success('Kampania usunięta z GetResponse');
+      await deleteMut.mutateAsync(toDelete.id);
+      toast.success(`Kampania usunięta z ${providerLabel}`);
     } catch (err) {
       toast.error('Nie udało się usunąć kampanii', {
         description: err instanceof Error ? err.message : 'Nieznany błąd',
@@ -127,7 +120,7 @@ export function CampaignsList({
     return (
       <div
         aria-busy="true"
-        aria-label="Ładuje historię kampanii z GetResponse"
+        aria-label="Ładuje historię kampanii"
         className="divide-y rounded-xl border bg-card shadow-sm"
       >
         {Array.from({ length: 4 }).map((_, i) => (
@@ -174,32 +167,32 @@ export function CampaignsList({
     <>
       <ul className="divide-y overflow-hidden rounded-xl border bg-card shadow-sm">
         {newsletters.map((n) => {
-          const issue = issuesByGrId[n.newsletterId];
+          const issue = provider ? issuesByKey[`${provider}:${n.id}`] : undefined;
           return (
             <li
-              key={n.newsletterId}
+              key={n.id}
               className="group flex items-center gap-3 px-4 py-2.5 transition-colors hover:bg-muted/60 @max-md:flex-wrap @max-md:gap-x-2 @max-md:gap-y-2 max-md:px-3 max-md:py-3"
             >
               <span className="hidden h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary @md:flex">
                 <Mail className="h-4 w-4" />
               </span>
               <div className="min-w-0 flex-1 @max-md:order-1 @max-md:basis-full">
-                <p className="truncate text-sm font-medium">{n.subject ?? '(brak tematu)'}</p>
+                <p className="truncate text-sm font-medium">{n.subject || '(brak tematu)'}</p>
                 <div className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-muted-foreground">
                   {n.name && n.name !== n.subject && <span className="truncate">{n.name}</span>}
                   <span className="inline-flex items-center gap-1" title="Wysłano">
-                    {n.sendOn ? (
+                    {n.sent_at ? (
                       <>
                         <CalendarClock className="h-3 w-3" />
-                        {formatDate(n.sendOn)}
+                        {formatDate(n.sent_at)}
                       </>
                     ) : (
                       <>
-                        <Clock className="h-3 w-3" /> nie zaplanowano
+                        <Clock className="h-3 w-3" /> {n.status === 'scheduled' ? 'zaplanowana' : 'nie wysłano'}
                       </>
                     )}
                   </span>
-                  <span className="hidden @md:inline">Utworzono {formatDate(n.createdOn)}</span>
+                  {n.created_at && <span className="hidden @md:inline">Utworzono {formatDate(n.created_at)}</span>}
                 </div>
               </div>
               {issue && (
@@ -246,10 +239,10 @@ export function CampaignsList({
         <AlertDialog open={toDelete !== null} onOpenChange={(o) => !o && setToDelete(null)}>
           <AlertDialogContent>
             <AlertDialogHeader>
-              <AlertDialogTitle>Usuń kampanię z GetResponse?</AlertDialogTitle>
+              <AlertDialogTitle>Usuń kampanię z {providerLabel}?</AlertDialogTitle>
               <AlertDialogDescription>
-                Kampania <strong>{toDelete?.subject ?? toDelete?.name ?? '(bez tytułu)'}</strong> zostanie
-                trwale usunięta z GetResponse. Tej operacji nie można cofnąć.
+                Kampania <strong>{toDelete?.subject || toDelete?.name || '(bez tytułu)'}</strong> zostanie
+                trwale usunięta z {providerLabel}. Tej operacji nie można cofnąć.
               </AlertDialogDescription>
             </AlertDialogHeader>
             <AlertDialogFooter>

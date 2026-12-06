@@ -1,11 +1,12 @@
 import { useQuery } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
+import { SECRET_SETTING_KEYS, type SecretSettingKey } from '@/lib/integration-providers';
 
-// Sekretne klucze integracji (app_settings) nigdy nie trafiaja do przegladarki.
+// Sekretne klucze integracji (Vault) nigdy nie trafiaja do przegladarki.
 // Odczyt: tylko status + koncowka klucza (get_secret_settings_status), zapis: set_secret_setting.
 // Oba RPC: Posel, aktywne konto, aal2.
 
-export type SecretSettingKey = 'anthropic_api_key' | 'getresponse_api_key' | 'resend_api_key';
+export type { SecretSettingKey };
 
 export interface SecretSettingStatus {
   configured: boolean;
@@ -25,14 +26,10 @@ export function useSecretSettingsStatus() {
     queryFn: async () => {
       const { data, error } = await supabase.rpc('get_secret_settings_status');
       if (error) throw error;
-      const out: SecretSettingsStatus = {
-        anthropic_api_key: NOT_CONFIGURED,
-        getresponse_api_key: NOT_CONFIGURED,
-        resend_api_key: NOT_CONFIGURED,
-      };
+      const out = Object.fromEntries(SECRET_SETTING_KEYS.map((key) => [key, NOT_CONFIGURED])) as SecretSettingsStatus;
       for (const row of (data ?? []) as { key: string; configured: boolean; hint: string | null }[]) {
-        if (row.key === 'anthropic_api_key' || row.key === 'getresponse_api_key' || row.key === 'resend_api_key') {
-          out[row.key] = { configured: row.configured, hint: row.hint };
+        if ((SECRET_SETTING_KEYS as readonly string[]).includes(row.key)) {
+          out[row.key as SecretSettingKey] = { configured: row.configured, hint: row.hint };
         }
       }
       return out;

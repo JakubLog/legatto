@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { Mail, PenLine } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
@@ -12,7 +13,12 @@ import {
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { useBulkEditContacts, type BulkContactPatch } from '@/hooks/useContacts';
-import { useGRBulkConsentSync, type GRBulkConsentInput } from '@/hooks/useGetResponse';
+import {
+  cachedNewsletterProvider,
+  newsletterProviderLabel,
+  useNewsletterBulkConsentSync,
+  type NewsletterBulkConsentInput,
+} from '@/hooks/useNewsletter';
 import { cn } from '@/lib/utils';
 
 type TextField = 'function' | 'miejscowosc' | 'street' | 'postal_code';
@@ -58,7 +64,8 @@ export function BulkEditContactsDialog({ ids, open, onOpenChange, onDone }: Prop
   const [consent, setConsent] = useState(true);
   const [text, setText] = useState(EMPTY_TEXT);
   const { mutateAsync, isPending } = useBulkEditContacts();
-  const grSync = useGRBulkConsentSync();
+  const qc = useQueryClient();
+  const newsletterSync = useNewsletterBulkConsentSync();
 
   const anyEnabled = Object.values(enabled).some(Boolean);
 
@@ -75,24 +82,26 @@ export function BulkEditContactsDialog({ ids, open, onOpenChange, onDone }: Prop
 
   const toggle = (key: keyof Enabled) => setEnabled((prev) => ({ ...prev, [key]: !prev[key] }));
 
-  const runGrSync = async (input: GRBulkConsentInput) => {
-    const id = toast.loading(`GetResponse: synchronizacja (${contactsLabel(input.contacts.length)})…`);
+  const runNewsletterSync = async (input: NewsletterBulkConsentInput) => {
+    const id = toast.loading(`Newsletter: synchronizacja zgód (${contactsLabel(input.contactIds.length)})…`);
+    // Nazwa dostawcy po wywołaniu: mutacja najpierw pobiera status aktywnego dostawcy.
+    const providerName = () => newsletterProviderLabel(cachedNewsletterProvider(qc));
     try {
-      const r = await grSync.mutateAsync(input);
+      const r = await newsletterSync.mutateAsync(input);
       if (r.notConfigured) {
         toast.dismiss(id);
       } else if (r.failed > 0) {
-        toast.error(`GetResponse: zsynchronizowano ${r.done}, błędy: ${r.failed}`, { id });
+        toast.error(`${providerName()}: zsynchronizowano ${r.done}, błędy: ${r.failed}`, { id });
       } else {
         toast.success(
           input.consent
-            ? `GetResponse: dodano ${contactsLabel(r.done)} do listy`
-            : `GetResponse: usunięto ${contactsLabel(r.done)} z listy`,
+            ? `${providerName()}: dodano ${contactsLabel(r.done)} do listy odbiorców`
+            : `${providerName()}: usunięto ${contactsLabel(r.done)} z listy odbiorców`,
           { id },
         );
       }
     } catch {
-      toast.error('Nie udało się zsynchronizować z GetResponse', { id });
+      toast.error(`${providerName()}: nie udało się zsynchronizować zgód`, { id });
     }
   };
 
@@ -112,8 +121,8 @@ export function BulkEditContactsDialog({ ids, open, onOpenChange, onDone }: Prop
       }
       onDone();
       handleOpenChange(false);
-      if (result.consentChanged.length > 0) {
-        void runGrSync({ consent, contacts: result.consentChanged });
+      if (result.consentChangedIds.length > 0) {
+        void runNewsletterSync({ consent, contactIds: result.consentChangedIds });
       }
     } catch {
       toast.error('Nie udało się zaktualizować kontaktów');
@@ -177,8 +186,8 @@ export function BulkEditContactsDialog({ ids, open, onOpenChange, onDone }: Prop
                 </div>
                 <p className="text-xs text-muted-foreground">
                   {consent
-                    ? 'Ustaw tylko dla osób, które wyraziły zgodę. Kontakty bez e-maila zostaną pominięte, pozostałe trafią na listę GetResponse.'
-                    : 'Kontakty zostaną usunięte z listy GetResponse.'}
+                    ? 'Ustaw tylko dla osób, które wyraziły zgodę. Kontakty bez e-maila zostaną pominięte, pozostałe trafią na listę odbiorców newslettera.'
+                    : 'Kontakty zostaną usunięte z listy odbiorców newslettera.'}
                 </p>
               </div>
             )}

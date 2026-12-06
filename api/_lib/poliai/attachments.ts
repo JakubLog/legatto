@@ -7,7 +7,7 @@
 //    (conversation_id = null).
 // 2. Wyslanie wiadomosci: claimAttachments (wlasne, niewyslane) -> blok `attachment` w historii
 //    -> po zapisie rozmowy bindAttachments przypina wiersze do rozmowy.
-// 3. Wejscie modelu: resolveAttachments laduje wiersze i obrazy stron (budzet obrazow od
+// 3. Wejscie modelu: resolveAttachments laduje wiersze i obrazy stron (budzet obrazow dostawcy, od
 //    najnowszych), modelMessages rozwija bloki w obrazy i tekst.
 //
 // Zapis i odczyt przez service_role - wlasciciela pilnujemy filtrem user_id i prefiksem sciezki.
@@ -16,7 +16,7 @@ import { z } from 'zod';
 import type { McpAuthContext } from '../auth.js';
 import { getServiceClient } from '../supabase.js';
 import { DbError, errorSummary } from '../log-safe.js';
-import { AnthropicApiError, ocrImage } from './anthropic.js';
+import { AiProviderError, type LlmProvider } from './providers/types.js';
 import {
   AttachmentKindSchema,
   MAX_ATTACHMENT_PAGES,
@@ -40,10 +40,6 @@ const OCR_MAX_TOKENS = 4000;
 const OCR_TIMEOUT_MS = 90_000;
 const OCR_NO_TEXT = '[brak tekstu]';
 const DOWNLOAD_CONCURRENCY = 6;
-// Budzet obrazow stron w jednym wywolaniu modelu (od najnowszych zalacznikow); bajty z zapasem
-// do limitu rozmiaru zadania Anthropic (base64 = +33%).
-const MAX_MODEL_IMAGES = 60;
-const MAX_MODEL_IMAGE_BYTES = 18 * 1024 * 1024;
 // Proporcjonalnie do 300 zapytan czatu na dobe.
 const DAILY_ATTACHMENT_LIMIT = 100;
 
@@ -177,7 +173,7 @@ async function listPageObjects(
 
 function ocrError(err: unknown): HttpError {
   if (err instanceof HttpError) return err;
-  if (err instanceof AnthropicApiError) return new HttpError(502, err.message, err.code);
+  if (err instanceof AiProviderError) return new HttpError(502, err.message, err.code);
   console.error('[poliai] attachment OCR failed', errorSummary(err));
   return new HttpError(502, 'Nie udało się odczytać tekstu z załącznika. Spróbuj ponownie.', 'POLIAI_OCR_FAILED');
 }
@@ -187,7 +183,7 @@ async function ocrPage(settings: AiSettings, path: string): Promise<string> {
   if (!image) {
     throw new HttpError(400, 'Nieobsługiwany format obrazu w załączniku - dodaj go ponownie.', 'POLIAI_ATTACHMENT_FILES');
   }
-  const text = await ocrImage({
+  const text = await settings.llm.ocrImage({
     apiKey: settings.apiKey,
     model: settings.fastModel,
     system: OCR_SYSTEM,
@@ -333,14 +329,15 @@ export async function bindAttachments(ctx: McpAuthContext, ids: string[], conver
 
 /**
  * Zalaczniki z messages[from:] dla wejscia modelu i transkrypcji: wiersze tej rozmowy oraz obrazy
- * stron - od najnowszych zalacznikow do wyczerpania budzetu (MAX_MODEL_IMAGES / bajty); starsze
- * tylko tekstem. Blad pobrania obrazu = strona bez obrazu (tekst zostaje).
+ * stron - od najnowszych zalacznikow do wyczerpania budzetu dostawcy (liczba obrazow / bajty);
+ * starsze tylko tekstem. Blad pobrania obrazu = strona bez obrazu (tekst zostaje).
  */
 export async function resolveAttachments(
   ctx: McpAuthContext,
   conversationId: string,
   messages: ApiMessage[],
   from: number,
+  budget: LlmProvider['imageBudget'],
 ): Promise<ResolvedAttachments> {
   const resolved: ResolvedAttachments = new Map();
   const ids = [
@@ -378,9 +375,7 @@ export async function resolveAttachments(
     let imagesOmitted = false;
     if (withImages.length > 0) {
       budgetOpen =
-        budgetOpen &&
-        images + withImages.length <= MAX_MODEL_IMAGES &&
-        bytes + row.stored_size <= MAX_MODEL_IMAGE_BYTES;
+        budgetOpen && images + withImages.length <= budget.count && bytes + row.stored_size <= budget.bytes;
       if (budgetOpen) {
         images += withImages.length;
         bytes += row.stored_size;

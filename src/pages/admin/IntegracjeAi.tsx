@@ -15,16 +15,11 @@ export default function IntegracjeAi() {
       <BackToIntegrations />
       <PageHeader
         icon={Sparkles}
-        title="AI (Claude)"
+        title="AI"
         description={
-          operatorKey ? (
-            'Funkcje AI w systemie korzystają z klucza API Claude ustawionego przez operatora instancji.'
-          ) : (
-            <>
-              Funkcje AI w systemie korzystają z kredytów API dołączonych do planu <strong>Claude Max</strong>{' '}
-              {mp.genitive}, a nie z osobno opłacanego konta API.
-            </>
-          )
+          operatorKey
+            ? 'Funkcje AI w systemie korzystają z dostawcy i klucza API ustawionych przez operatora instancji.'
+            : `Funkcje AI w systemie korzystają z konta API dostawcy wybranego przez ${mp.accusative}: kredytów planu Claude Max (Anthropic) albo konta Mistral AI z przetwarzaniem danych w UE.`
         }
       />
 
