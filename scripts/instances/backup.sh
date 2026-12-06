@@ -5,27 +5,32 @@
 #
 # Kopia:
 #   BACKUP_DB_URL='postgresql://postgres.<ref>@aws-0-eu-west-1.pooler.supabase.com:5432/postgres' \
-#   PGPASSWORD='<hasło bazy>' BACKUP_AGE_RECIPIENT='age1...' \
+#   PGPASSWORD='<hasło bazy>' BACKUP_AGE_RECIPIENT='age1pq1...' PGSSLROOTCERT=~/klucze/prod-ca-2021.crt \
 #     scripts/instances/backup.sh dump <katalog_docelowy> [etykieta]
 #   (adres sesyjny poolera, port 5432, z Dashboard → Connect; hasło tylko w PGPASSWORD albo ~/.pgpass,
 #    nigdy w BACKUP_DB_URL - nie trafia wtedy do argv/ps ani do logów).
+#   Odbiorca tylko postkwantowy age1pq1... (ML-KEM-768 + X25519; age >= 1.3: `age-keygen -pq -o <plik>`).
+#   Połączenie z bazą zawsze sslmode=verify-full; PGSSLROOTCERT = certyfikat CA z Dashboard → Database
+#   → SSL Configuration. sslmode w adresie bazy jest odrzucany (parametr URL wygrywa z PGSSLMODE).
 #
 # Odtworzenie do NOWEGO, pustego projektu Supabase (ta sama wersja Postgresa, bez `supabase db push`;
 # schemat i historia migracji pochodzą z kopii):
 #   RESTORE_DB_URL='postgresql://postgres.<nowy_ref>@...:5432/postgres' PGPASSWORD='<hasło nowej bazy>' \
-#   BACKUP_AGE_IDENTITY=~/klucze/backup-age.txt \
+#   BACKUP_AGE_IDENTITY=~/klucze/backup-age.txt PGSSLROOTCERT=~/klucze/prod-ca-2021.crt \
 #     scripts/instances/backup.sh restore <plik.dump.age>
+#   Tożsamość może być postkwantowa albo stara X25519 (archiwa sprzed age1pq1).
 #   Kolejność: rozszerzenia → dane auth/storage (bez tabel migracji) → schemat, dane i ACL public + historia
 #   migracji → polityki storage.objects → zadania pg_cron. Potem: provision.mjs, `supabase functions deploy`,
 #   Vercel env, doctor.mjs.
 #
 # Kopia obejmuje tylko bazę. Pliki ze Storage (załączniki, site-assets) leżą poza Postgresem - kopiuj je osobno
 # (np. `supabase storage cp -r ss:///<bucket> <katalog> --experimental`).
+# Przeszyfrowanie starych archiwów X25519: README.md, „Kopie backup.sh (tryb Supabase Cloud)”.
 set -euo pipefail
 umask 077
 
 usage() {
-  sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//'
   exit 2
 }
 
@@ -40,13 +45,36 @@ no_password_in_url() {
   fi
 }
 
+# TLS do Postgresa: weryfikacja certyfikatu i nazwy hosta względem CA Supabase, bez obniżania przez URL.
+require_verified_tls() {
+  if [[ "$1" =~ [?\&]sslmode= ]]; then
+    echo "Usuń sslmode z adresu bazy - skrypt wymusza sslmode=verify-full." >&2
+    exit 2
+  fi
+  if [[ -z "${PGSSLROOTCERT:-}" || ! -f "$PGSSLROOTCERT" ]]; then
+    echo "Ustaw PGSSLROOTCERT na plik certyfikatu CA Supabase (Dashboard → Database → SSL Configuration)." >&2
+    exit 2
+  fi
+  export PGSSLMODE=verify-full PGSSLROOTCERT
+}
+
 cmd=${1:-}
 case "$cmd" in
   dump)
     [[ $# -ge 2 ]] || usage
-    : "${BACKUP_DB_URL:?Ustaw BACKUP_DB_URL (bez hasła)}" "${BACKUP_AGE_RECIPIENT:?Ustaw BACKUP_AGE_RECIPIENT (klucz publiczny age1...)}"
+    : "${BACKUP_DB_URL:?Ustaw BACKUP_DB_URL (bez hasła)}" "${BACKUP_AGE_RECIPIENT:?Ustaw BACKUP_AGE_RECIPIENT (klucz publiczny age1pq1...)}"
+    if [[ ! "$BACKUP_AGE_RECIPIENT" =~ ^age1pq1[02-9ac-hj-np-z]+$ ]]; then
+      echo "BACKUP_AGE_RECIPIENT musi być jednym odbiorcą postkwantowym age1pq1... (X25519 age1... odrzucony)." >&2
+      echo "Nowy klucz: age-keygen -pq -o <plik> (age >= 1.3); stare archiwa: README.md, „Kopie backup.sh”." >&2
+      exit 2
+    fi
     require pg_dump; require age
+    if [[ ! "$(age --version)" =~ ^v?(1\.([3-9]|[1-9][0-9])|[2-9]|[1-9][0-9])(\.|$) ]]; then
+      echo "Wymagane age >= 1.3 (natywny odbiorca age1pq1); jest: $(age --version)." >&2
+      exit 2
+    fi
     no_password_in_url "$BACKUP_DB_URL"
+    require_verified_tls "$BACKUP_DB_URL"
     target=$2
     label=${3:-instancja}
     mkdir -p "$target"
@@ -63,6 +91,7 @@ case "$cmd" in
     : "${RESTORE_DB_URL:?Ustaw RESTORE_DB_URL (bez hasła)}" "${BACKUP_AGE_IDENTITY:?Ustaw BACKUP_AGE_IDENTITY (plik klucza prywatnego age)}"
     require pg_restore; require psql; require age
     no_password_in_url "$RESTORE_DB_URL"
+    require_verified_tls "$RESTORE_DB_URL"
     work=$(mktemp -d)
     trap 'rm -f "$work"/*; rmdir "$work"' EXIT
     age --decrypt --identity "$BACKUP_AGE_IDENTITY" --output "$work/db.dump" "$2"

@@ -1,10 +1,14 @@
 // Zapamiętane profile na tym komputerze (ekran wyboru po wylogowaniu) i zaufanie przeglądarki.
 //
 // Profil (imię, e-mail, avatar) zostaje w IndexedDB po wylogowaniu. Gdy konto ma PIN trybu
-// prywatnego, przeglądarka dostaje też klucz ECDSA P-256 zarejestrowany w bazie
+// prywatnego, przeglądarka dostaje też klucz ECDSA P-384 zarejestrowany w bazie
 // (register_trusted_device): klucz prywatny jest nieeksportowalny, więc nie da się go skopiować
 // na inny komputer. Logowanie z profilu = podpis wyzwania + PIN (Edge Function device-login) ->
 // sesja aal1 -> zwykły ekran 2FA. Żadne tokeny sesji nie są tu przechowywane.
+//
+// Algorytm klucza: parametry podpisu wynikają z krzywej klucza (DEVICE_KEY_PARAMS w
+// supabase/functions/device-login/verify.ts). Klucz P-256 zarejestrowany przed przejściem na P-384
+// loguje do wygaśnięcia (≤ 30 dni), a przy najbliższym wejściu aal2 jest wymieniany na P-384.
 
 import { FunctionsHttpError } from '@supabase/supabase-js';
 import { supabase } from '@/integrations/supabase/client';
@@ -31,6 +35,10 @@ const STORE = 'profiles';
 const MAX_PROFILES = 12;
 /** sessionStorage: wybór "Zapamiętaj mnie" z formularza hasła, przypięty do adresu e-mail. */
 const INTENT_KEY = 'app.rememberDevice';
+/** Krzywa nowych kluczy; jedyna przyjmowana przez register_trusted_device. */
+const DEVICE_CURVE = 'P-384';
+/** Skrót podpisu dla krzywej klucza (klucze P-256 sprzed migracji podpisują SHA-256). */
+const HASH_BY_CURVE: Record<string, string> = { 'P-384': 'SHA-384', 'P-256': 'SHA-256' };
 
 function openDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -121,8 +129,9 @@ async function callDeviceLogin<T>(body: Record<string, string>): Promise<T> {
 /** Podpis wyzwania kluczem urządzenia; format tekstu jak w supabase/functions/device-login. */
 async function signDeviceChallenge(device: TrustedDeviceKey, op: 'login' | 'forget'): Promise<string> {
   const { challenge } = await callDeviceLogin<{ challenge: string }>({ op: 'challenge', device_id: device.id });
+  const curve = (device.key.algorithm as EcKeyAlgorithm).namedCurve;
   const signature = await crypto.subtle.sign(
-    { name: 'ECDSA', hash: 'SHA-256' },
+    { name: 'ECDSA', hash: HASH_BY_CURVE[curve] ?? 'SHA-384' },
     device.key,
     new TextEncoder().encode(`legatto-trusted-device|${op}|${device.id}|${challenge}`),
   );
@@ -226,7 +235,7 @@ function deviceLabel(): string {
 }
 
 async function registerThisDevice(replaces: string | null): Promise<TrustedDeviceKey> {
-  const pair = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify']);
+  const pair = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: DEVICE_CURVE }, false, ['sign', 'verify']);
   const jwk = await crypto.subtle.exportKey('jwk', pair.publicKey);
   const { data, error } = await supabase.rpc('register_trusted_device', {
     p_public_key: { kty: jwk.kty, crv: jwk.crv, x: jwk.x, y: jwk.y },
@@ -244,7 +253,8 @@ let syncQueue: Promise<void> = Promise.resolve();
  * Po wejściu do portalu (aal2): aktualizuje zapamiętany profil i zaufanie przeglądarki.
  * - "Zapamiętaj mnie" odznaczone przy logowaniu hasłem -> profil i zaufanie usunięte;
  * - zaznaczone -> nowy klucz (30 dni od tego logowania hasłem);
- * - bez wyboru (logowanie z profilu, odświeżenie karty) -> tylko dane profilu, klucz gdy go brak;
+ * - bez wyboru (logowanie z profilu, odświeżenie karty) -> tylko dane profilu, klucz gdy go brak
+ *   albo gdy jest na starszej krzywej (P-256 -> P-384, ten sam wpis zastąpiony przez p_replaces);
  * - konto bez PIN-u -> profil bez zaufania (logowanie z profilu hasłem).
  * Wywołania kolejkowane - równoległe efekty nie rejestrują dwóch kluczy.
  */
@@ -261,10 +271,11 @@ export function syncRememberedProfile(profile: Profile): Promise<void> {
 
       const current = existing?.device ?? null;
       let device = isDeviceUsable(current) ? current : null;
+      const outdated = device != null && (device.key.algorithm as EcKeyAlgorithm).namedCurve !== DEVICE_CURVE;
       if (!profile.has_privacy_pin) {
         if (device) await supabase.rpc('revoke_trusted_device', { p_id: device.id });
         device = null;
-      } else if (intent === true || !device) {
+      } else if (intent === true || !device || outdated) {
         try {
           device = await registerThisDevice(existing?.device?.id ?? null);
         } catch (err) {

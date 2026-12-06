@@ -83,9 +83,26 @@ Kod, `vercel.json` i migracje są wspólne; dane posła są tylko w bazie (`app_
 
 **Ręcznie (poza skryptami):**
 - plan Pro dla projektu Supabase: kopie dzienne / PITR, HIBP, limity sesji (po zmianie planu uruchom `provision.mjs`
-  ponownie); do tego czasu kopie `scripts/instances/backup.sh dump` (szyfrowane `age`, odtworzenie: `backup.sh restore`),
+  ponownie); do tego czasu kopie `scripts/instances/backup.sh dump` (szyfrowane `age` do odbiorcy postkwantowego
+  `age1pq1…`, połączenie `sslmode=verify-full`; odtworzenie: `backup.sh restore`; szczegóły niżej),
 - Supabase → Database → Network restrictions: zawężenie dostępu do Postgresa (aplikacja używa tylko HTTPS API),
 - Vercel: domena, alias `*.vercel.app`, ochrona wdrożeń podglądowych.
+
+**Kopie `backup.sh` (tryb Supabase Cloud) - klucz postkwantowy i weryfikacja TLS:**
+- Klucz kopii: `age-keygen -pq -o backup-age.txt` (age ≥ 1.3; ML-KEM-768 + X25519). Odbiorca `age1pq1…`
+  (`age-keygen -y backup-age.txt`) trafia do `BACKUP_AGE_RECIPIENT`; plik z kluczem prywatnym offline. Skrypt odrzuca odbiorców X25519
+  (`age1…`) i więcej niż jednego odbiorcę - zrzut zawiera całą bazę (`auth.*`, sekrety TOTP), a archiwa żyją latami,
+  więc szyfrowanie klasyczne jest podatne na „zbierz teraz, odszyfruj później”.
+- TLS do poolera: `PGSSLROOTCERT` = certyfikat CA z Dashboard → Database → SSL Configuration; skrypt wymusza
+  `sslmode=verify-full` (także przy `restore`) i odrzuca `sslmode` w adresie bazy. Wymiany kluczy pooler nie robi
+  hybrydowo (obserwacja 2026-12-06: tylko X25519) - to ryzyko resztkowe dostawcy do czasu przeniesienia instancji na
+  VPS (`ai-lib/context-map/security-rules.md`, #32).
+- Przeszyfrowanie starych archiwów X25519 (jednorazowo, na maszynie operatora, bez zapisu odszyfrowanego zrzutu na dysk):
+  `age -d -i stara-tozsamosc.txt plik.dump.age | age -e -r age1pq1… -o plik.pq.dump.age`, potem
+  `age -d -i backup-age.txt plik.pq.dump.age | pg_restore --list >/dev/null` (archiwum czytelne). Dopiero po próbnym
+  `backup.sh restore` jednej przeszyfrowanej kopii do pustego projektu usuń stare pliki ze wszystkich miejsc (dyski,
+  chmura, kosze) i zniszcz starą tożsamość X25519. Kopie, które już opuściły maszynę operatora w wersji X25519,
+  pozostają podatne - przeszyfrowanie ich nie cofa.
 
 Kolejność wdrożenia zmian schematu: migracja → `supabase functions deploy` (gdy zmieniły się funkcje) → deploy
 frontendu → `doctor.mjs`. Działająca instancja bez `INSTANCE_AI` / `INSTANCE_MCP` / `INSTANCE_EMAIL` po wdrożeniu traci

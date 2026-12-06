@@ -42,7 +42,7 @@ Zaufane przeglądarki do logowania PIN-em + 2FA z ekranu wyboru profilu (migracj
 |---------|-----|-------|
 | id | uuid PK | |
 | user_id | uuid NOT NULL | FK → profiles(id) ON DELETE CASCADE |
-| public_key | jsonb NOT NULL | JWK `{kty: EC, crv: P-256, x, y}` (bez `d`); klucz prywatny tylko w przeglądarce, nieeksportowalny |
+| public_key | jsonb NOT NULL | JWK `{kty: EC, crv: P-384, x, y}` (bez `d`; od `20261207120000_trusted_devices_p384.sql` RPC przyjmuje tylko P-384, wiersze P-256 sprzed migracji do wygaśnięcia); klucz prywatny tylko w przeglądarce, nieeksportowalny |
 | label | text NOT NULL | np. „Chrome · macOS” (1-120 znaków) |
 | created_at / expires_at | timestamptz | `expires_at` = rejestracja + 30 dni |
 | last_used_at | timestamptz NULL | ostatnie logowanie PIN-em |
