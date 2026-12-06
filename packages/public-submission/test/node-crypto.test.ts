@@ -142,8 +142,10 @@ describe('node:crypto: XS1 / X-Wing', () => {
     expect(xwingKeys(officeSeed).publicKey.toString('base64')).toBe(vectors.keys.office_public);
   });
 
-  it('wektory xs1: sekret X-Wing, okm i otwarcie', () => {
+  it('wektory xs1: ct_X = X25519(kem_rand[32..64]), sekret X-Wing, okm i otwarcie', () => {
     for (const v of vectors.xs1) {
+      const ephemeral = createPrivateKey({ key: der(X25519_PKCS8, b64(v.kem_rand).subarray(32, 64)), format: 'der', type: 'pkcs8' });
+      expect(rawPublic(createPublicKey(ephemeral), 32).toString('hex')).toBe(b64(v.sealed).subarray(1088, 1120).toString('hex'));
       const { ss, okm, plain } = xs1OpenNode(b64(v.sealed), officeSeed, v.slot);
       expect(ss.toString('base64')).toBe(v.shared_secret);
       expect(okm.toString('base64')).toBe(v.okm);

@@ -21,12 +21,12 @@ Zmiany aplikacji dla instalacji na VPS biura (legatto-infra, PLAN sekcja D). Try
 
 ## A7. Formularz szyfrowany i intake
 
-- `packages/public-submission`: schemat (reguły „czysty tekst”), koperta v1 (25 278 B, magic `LGF1`, podpis Ed25519 Workera), sealed box zgodny z libsodium (`@noble/*`). Wektory: `test/vectors.json`, generator `test/generate-vectors.ts`.
-- Przeglądarka szyfruje formularz kluczem biura (`/data/form-key.json`) i wysyła `POST /api/submit` do Workera.
+- `packages/public-submission`: schemat (reguły „czysty tekst”) i koperta **LGF2** (30 763 B, magic `LGF2`), specyfikacja `packages/public-submission/SPEC.md`. Hybrydy postkwantowe: szyfrowanie XS1 = X-Wing (ML-KEM-768 + X25519) → HKDF-SHA256 → ChaCha20-Poly1305 (sloty `form` przeglądarki i `meta` Workera), podpis HS1 = Ed25519 ‖ ML-DSA-65 (Worker, klucz selftest biura; oba muszą być poprawne). Jedna biblioteka: `@noble/post-quantum` 0.7.1 (przypięta dokładnie) + `@noble/*`. Wektory: `test/vectors.json` (deterministyczne, kopia bajt w bajt w legatto-node `tests/publicsite/fixtures/lgf2-vectors.json`, stała `LGF2_VECTORS_SHA256`), generator `test/generate-vectors.ts`; `test/node-crypto.test.ts` sprawdza wektory niezależnie przez `node:crypto` (Node ≥ 24.7, OpenSSL ≥ 3.5).
+- Przeglądarka szyfruje formularz kluczem biura (`/data/form-key.json` = `{"v":2,"kid","alg":"xwing","pub"}`) i wysyła `POST /api/submit` (`v:2`) do Workera.
 - `server/intake` (`node /app/server/intake.mjs`), dwa procesy (R9):
   - `fetch`: token kolejki, sieć, bez klucza i bazy → `inbox/`; potwierdza w kolejce tylko z `acks/`;
-  - `process`: klucz X25519 i baza, bez sieci → `acks/`, `quarantine/`;
-  - `keygen`, `selftest`.
+  - `process`: klucz formularza (credential `legatto-form-key`: linie `<kid> <base64 seed X-Wing 32 B>`, pierwsza = bieżący), klucze HS1 Workera z `signers.d/*.pub` (base64 1984 B) i baza, bez sieci → `acks/`, `quarantine/`;
+  - `keygen` (stdout `{kid, alg, pub}`), `selftest` (credential `legatto-selftest-key`: base64 klucza HS1 64 B).
 - Baza: `intake.submit_public_case(jsonb)` (jedyny EXECUTE roli `legatto_intake`). Idempotentna po `id` z plaintextu, limity 3/h na hash IP i 60/h globalnie, `cases.public_ref`. Retencja pokwitowań 30 dni.
 
 ### Cutover
