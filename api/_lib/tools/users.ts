@@ -121,7 +121,8 @@ export const usersTools: ToolDefinition[] = [
     channels: POLIAI_ONLY,
     description:
       'Zmienia profil członka zespołu: imię, telefon, rolę, biuro, aktywność konta, widoczność publiczną i zakresy danych (scope_* = own|all, tylko dla ról innych niż Poseł). Tylko Poseł. ' +
-      'Pracownik i Asystent muszą mieć przypisane aktywne biuro. Nie możesz zmienić własnej roli ani dezaktywować własnego konta.',
+      'Pracownik i Asystent muszą mieć przypisane aktywne biuro. Nie możesz zmienić własnej roli ani dezaktywować własnego konta. ' +
+      'Rolę posel nadaje i odbiera, a konto Posła aktywuje i dezaktywuje tylko Poseł (nie Administrator).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -178,6 +179,16 @@ export const usersTools: ToolDefinition[] = [
         if (update.is_active === false) {
           throw new ToolValidationError('Nie możesz dezaktywować własnego konta.');
         }
+      }
+
+      // Konto Posła (rola 'posel') nadaje, odbiera, aktywuje i dezaktywuje tylko Poseł (EDGE-6, reguła #28).
+      // Trigger profiles_guard_role_active nie widzi wywołującego na ścieżce service_role.
+      const roleChanges = update.role !== undefined && update.role !== current.role;
+      const activityChanges = update.is_active !== undefined && update.is_active !== current.is_active;
+      const touchesPosel =
+        (current.role === 'posel' && (roleChanges || activityChanges)) || (roleChanges && update.role === 'posel');
+      if (touchesPosel && ctx.userRole !== 'posel') {
+        throw new ToolValidationError('Konto Posła może zmieniać tylko Poseł (nie Administrator).');
       }
 
       const finalRole = (update.role ?? current.role) as (typeof APP_ROLES)[number];

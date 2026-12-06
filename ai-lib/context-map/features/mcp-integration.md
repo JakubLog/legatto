@@ -178,7 +178,7 @@ Nazwy z podkreslnikiem (`cases_list`). P = Posel, Pr = Pracownik.
 | Ustawienia | `settings_list` (allow-lista kluczy `READABLE_KEYS` w `settings.ts` - nowy klucz `app_settings` jest niewidoczny, dopoki nie zostanie dopisany; klucze API zamaskowane; Pracownik: tylko `newsletter_defaults`) / `settings_update` (tylko PoliAI) | P, Pr / P |
 | Kalendarze ICS | `ics_sources_list` / `_create`, `_update`, `_delete`, `_sync` (tylko PoliAI) | P |
 
-Reguly `users_update`: brak zmiany wlasnej roli i dezaktywacji wlasnego konta; rola inna niz Posel wymaga aktywnego biura; `scope_*` tylko dla rol innych niz Posel.
+Reguly `users_update`: brak zmiany wlasnej roli i dezaktywacji wlasnego konta; role `posel` nadaje i odbiera, a konto Posla aktywuje i dezaktywuje tylko Posel (Administrator dostaje blad walidacji - regula #28, trigger nie widzi wywolujacego na sciezce service_role); rola inna niz Posel wymaga aktywnego biura; `scope_*` tylko dla rol innych niz Posel.
 Reguly `settings_update`: `visibility_alert_days` 1-3650, `newsletter_defaults` zmiana czesciowa (tylko istniejace pola), `getresponse_*` tekst; `getresponse_api_key` tylko z UI.
 Nazwy pol wyboru (`api/_lib/tools/labels.ts`): wyniki spraw, kontaktow, wydarzen, interpelacji, wydatkow i `me_briefing` maja obok identyfikatora nazwe - `category_name`, `powiat_name`, `gmina_name`, `assigned_to_name`, `created_by_name`, `signatory_name`. Do zapisu model dobiera id ze slownikow (`*_list`), bez pytania uzytkownika o numery.
 
