@@ -25,6 +25,7 @@ import {
   migrationVersions,
   parseDomain,
   parseRef,
+  weakJwksKeys,
 } from './policy.mjs';
 
 const args = process.argv.slice(2);
@@ -234,6 +235,22 @@ if (!anonKey) {
     `włączeni dostawcy: ${providers.join(', ') || 'brak'} (oczekiwany tylko email; anonymous_users musi być false)`,
   );
   check(s.mailer_autoconfirm === false, 'Auth', 'potwierdzanie e-maili włączone', 'mailer_autoconfirm = true', 'WARN');
+
+  // Podpis JWT sesji: docelowo HS256 (pusty JWKS); klucz EC/OKP/RSA<3072 w JWKS = rotacja w panelu
+  // (Project Settings → JWT Keys: nowy klucz HS256 jako bieżący, po >= 1 h unieważnić stary).
+  const jwks = await getJson(`${supabaseUrl}/auth/v1/.well-known/jwks.json`, { apikey: anonKey });
+  try {
+    if (jwks.status !== 200) throw new Error(`HTTP ${jwks.status}`);
+    const weak = weakJwksKeys(jwks.body);
+    check(
+      weak.length === 0,
+      'Auth JWT',
+      `JWKS bez kluczy klasycznych (${jwks.body.keys.length} kluczy)`,
+      `JWKS publikuje klucze klasyczne: ${weak.join(', ')} - bieżący klucz HS256 w panelu, potem unieważnij stare (ai-lib/context-map/security-rules.md #32)`,
+    );
+  } catch (err) {
+    report('WARN', 'Auth JWT', `nie odczytano JWKS (${err instanceof Error ? err.message : 'błąd'})`);
+  }
 
   const { tables, functions } = schemaFromMigrations();
   const tableResults = await inBatches(tables, 8, async (table) => {

@@ -16,7 +16,7 @@ ENV CI=true \
     COREPACK_ENABLE_DOWNLOAD_PROMPT=0 \
     PNPM_HOME=/pnpm
 WORKDIR /src
-# Wersja pnpm z pola packageManager (corepack weryfikuje podpis paczki z npm).
+# Wersja pnpm z pola packageManager przypięta skrótem sha512 paczki (corepack odrzuca inny skrót).
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 RUN corepack enable && pnpm install --frozen-lockfile
 COPY . .

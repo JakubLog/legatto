@@ -2,16 +2,17 @@
 // Logowanie z ekranu wyboru profilu na zaufanym komputerze: PIN trybu prywatnego zamiast hasła,
 // potem zwykły ekran 2FA. Wywoływana bez sesji (klucz anon w Authorization).
 //
-// Zaufany komputer = para kluczy ECDSA P-256 zarejestrowana RPC register_trusted_device po pełnym
+// Zaufany komputer = para kluczy ECDSA P-384 zarejestrowana RPC register_trusted_device po pełnym
 // logowaniu (aal2); klucz prywatny nieeksportowalny zostaje w przeglądarce (IndexedDB).
 //
 // Body:
 //   { op: 'challenge', device_id }                    -> 200 { challenge }
 //   { op: 'login', device_id, signature, pin }        -> 200 { token_hash }
 //   { op: 'forget', device_id, signature }            -> 200 { success: true }
-// Podpis (ECDSA P-256 / SHA-256, format IEEE P1363, base64url) obejmuje tekst
+// Podpis (ECDSA, format IEEE P1363, base64url) obejmuje tekst
 //   `legatto-trusted-device|<op>|<device_id>|<challenge>`; wyzwanie jest jednorazowe (60 s)
-//   i zużywane przy każdej próbie, także nieudanej.
+//   i zużywane przy każdej próbie, także nieudanej. Krzywa i skrót wynikają z zapisanego klucza
+//   (verify.ts): P-384 / SHA-384 (96 B), klucze P-256 / SHA-256 sprzed migracji do wygaśnięcia.
 //
 // Login: podpis -> konto (aktywne, bez bana, hasło ustawione, zweryfikowany TOTP) -> PIN przez
 // privacy_pin_attempt (limit prób i blokada jak przy odsłanianiu ekranu) -> admin.generateLink
@@ -24,6 +25,7 @@
 import { createClient } from '@supabase/supabase-js';
 import { corsHeadersFor } from '../_shared/cors.ts';
 import { serviceAudit, UUID_RE } from '../_shared/auth.ts';
+import { verifyDeviceSignature } from './verify.ts';
 
 type Op = 'challenge' | 'login' | 'forget';
 
@@ -41,39 +43,17 @@ interface ConsumedDevice {
   label: string;
 }
 
-// 64 bajty podpisu P1363 w base64url bez paddingu.
-const SIGNATURE_RE = /^[A-Za-z0-9_-]{86}$/;
+// Wstępny limit formatu; dokładną długość dla krzywej klucza sprawdza verifyDeviceSignature.
+const SIGNATURE_RE = /^[A-Za-z0-9_-]{1,256}$/;
 const PIN_RE = /^[0-9]{4,8}$/;
 
 const UNKNOWN_DEVICE = 'Ten komputer nie jest już zaufany. Zaloguj się hasłem.';
 const ACCOUNT_UNAVAILABLE = 'Zaloguj się hasłem i kodem 2FA.';
 
-function base64UrlToBytes(value: string): Uint8Array<ArrayBuffer> {
-  const base64 = value.replace(/-/g, '+').replace(/_/g, '/');
-  const binary = atob(base64 + '='.repeat((4 - (base64.length % 4)) % 4));
-  return Uint8Array.from(binary, (c) => c.charCodeAt(0));
-}
-
-async function verifySignature(device: ConsumedDevice, op: Op, deviceId: string, signature: string): Promise<boolean> {
-  try {
-    const key = await crypto.subtle.importKey(
-      'jwk',
-      { kty: 'EC', crv: 'P-256', x: device.public_key.x, y: device.public_key.y, ext: true },
-      { name: 'ECDSA', namedCurve: 'P-256' },
-      false,
-      ['verify'],
-    );
-    return await crypto.subtle.verify(
-      { name: 'ECDSA', hash: 'SHA-256' },
-      key,
-      base64UrlToBytes(signature),
-      // Format jak w src/lib/trustedDevice.ts (signDeviceChallenge).
-      new TextEncoder().encode(`legatto-trusted-device|${op}|${deviceId}|${device.challenge}`),
-    );
-  } catch (err) {
-    console.error('device-login signature check error', err instanceof Error ? err.name : 'unknown');
-    return false;
-  }
+function verifySignature(device: ConsumedDevice, op: Op, deviceId: string, signature: string): Promise<boolean> {
+  // Format jak w src/lib/trustedDevice.ts (signDeviceChallenge).
+  const message = new TextEncoder().encode(`legatto-trusted-device|${op}|${deviceId}|${device.challenge}`);
+  return verifyDeviceSignature(device.public_key, message, signature);
 }
 
 Deno.serve(async (req) => {

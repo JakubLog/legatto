@@ -57,7 +57,7 @@
 **Endpoint:** `POST /functions/v1/device-login`
 **Auth:** brak sesji (klucz anon); dowód = podpis kluczem zaufanego komputera (`trusted_devices`)
 **Body:** `{ op: 'challenge', device_id }` → `{ challenge }`; `{ op: 'login', device_id, signature, pin }` → `{ token_hash }`; `{ op: 'forget', device_id, signature }` → `{ success: true }`
-**Podpis:** ECDSA P-256 / SHA-256 (IEEE P1363, base64url) tekstu `legatto-trusted-device|<op>|<device_id>|<challenge>`; wyzwanie jednorazowe, 60 s, zużywane także przy błędzie.
+**Podpis:** ECDSA (IEEE P1363, base64url) tekstu `legatto-trusted-device|<op>|<device_id>|<challenge>`; krzywa i skrót z `crv` zapisanego klucza (`verify.ts`, `DEVICE_KEY_PARAMS`): P-384 / SHA-384 (128 znaków), klucze P-256 / SHA-256 sprzed migracji `20261207120000` do wygaśnięcia (86 znaków); wyzwanie jednorazowe, 60 s, zużywane także przy błędzie.
 **Login:** konto aktywne, `password_set`, zweryfikowany TOTP, `has_privacy_pin` → `privacy_pin_attempt` (blokada PIN-u) → `auth.admin.generateLink({ type: 'magiclink' })` bez wysyłki maila; klient od razu zużywa `token_hash` w `verifyOtp` (sesja aal1, dalej kod 2FA). Audit `trusted_device.login` / `trusted_device.forget`.
 **Errors:** `{ error, code }`: 400 `bad_request`, 401 `unknown_device` / `bad_pin`, 403 `account_unavailable`, 409 `pin_not_set`, 423 `pin_locked`, 500 `server_error`.
 **Klient:** `src/lib/trustedDevice.ts` (`signInWithTrustedDevice`, `forgetRememberedProfile`).

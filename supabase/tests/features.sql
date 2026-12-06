@@ -461,4 +461,64 @@ begin
 end $$;
 rollback;
 
+-- ---------------------------------------------------------------------------
+-- Zaufane komputery: nowe klucze tylko ECDSA P-384, klucze P-256 sprzed migracji
+-- 20261207120000_trusted_devices_p384.sql działają do wygaśnięcia wiersza (≤ 30 dni).
+-- ---------------------------------------------------------------------------
+begin;
+select pg_temp.as_posel(null);
+do $$
+begin
+  begin
+    perform public.register_trusted_device(
+      jsonb_build_object('kty', 'EC', 'crv', 'P-256', 'x', repeat('A', 43), 'y', repeat('B', 43)), 'Stary', null);
+    raise exception 'FAIL: zarejestrowano nowy klucz P-256';
+  exception when invalid_parameter_value then null;
+  end;
+  begin
+    perform public.register_trusted_device(
+      jsonb_build_object('kty', 'EC', 'crv', 'P-384', 'x', repeat('A', 43), 'y', repeat('B', 43)), 'Krótki', null);
+    raise exception 'FAIL: klucz P-384 z współrzędnymi P-256 przyjęty';
+  exception when invalid_parameter_value then null;
+  end;
+  begin
+    perform public.register_trusted_device(
+      jsonb_build_object('kty', 'EC', 'crv', 'P-384', 'x', repeat('A', 64), 'y', repeat('B', 64), 'd', repeat('C', 64)),
+      'Prywatny', null);
+    raise exception 'FAIL: klucz ze składową prywatną przyjęty';
+  exception when invalid_parameter_value then null;
+  end;
+
+  perform public.register_trusted_device(
+    jsonb_build_object('kty', 'EC', 'crv', 'P-384', 'x', repeat('A', 64), 'y', repeat('B', 64), 'ext', true), 'Nowy', null);
+end $$;
+reset role;
+insert into public.trusted_devices (id, user_id, public_key, label, expires_at)
+values ('55555555-5555-4555-8555-555555555555', '11111111-1111-4111-8111-111111111111',
+        jsonb_build_object('kty', 'EC', 'crv', 'P-256', 'x', repeat('A', 43), 'y', repeat('B', 43)), 'Stary ważny',
+        now() + interval '10 days'),
+       ('66666666-6666-4666-8666-666666666666', '11111111-1111-4111-8111-111111111111',
+        jsonb_build_object('kty', 'EC', 'crv', 'P-256', 'x', repeat('A', 43), 'y', repeat('B', 43)), 'Stary wygasły',
+        now() - interval '1 second');
+do $$
+declare
+  v jsonb;
+begin
+  select td.public_key into v from public.trusted_devices td where td.label = 'Nowy';
+  if v is distinct from jsonb_build_object('kty', 'EC', 'crv', 'P-384', 'x', repeat('A', 64), 'y', repeat('B', 64)) then
+    raise exception 'FAIL: zapisany klucz P-384 %', v;
+  end if;
+  if public.service_trusted_device_challenge('55555555-5555-4555-8555-555555555555') is null then
+    raise exception 'FAIL: ważny klucz P-256 sprzed migracji nie dostał wyzwania';
+  end if;
+  v := public.service_trusted_device_consume('55555555-5555-4555-8555-555555555555');
+  if v -> 'public_key' ->> 'crv' is distinct from 'P-256' then
+    raise exception 'FAIL: consume nie zwrócił klucza P-256 do weryfikacji %', v;
+  end if;
+  if public.service_trusted_device_challenge('66666666-6666-4666-8666-666666666666') is not null then
+    raise exception 'FAIL: wygasły klucz P-256 dostał wyzwanie';
+  end if;
+end $$;
+rollback;
+
 select 'LEGATTO FEATURE TESTS: PASS' as result;

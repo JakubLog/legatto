@@ -57,6 +57,22 @@ export function isEuRegion(region) {
   return String(region ?? '').startsWith('eu-');
 }
 
+/**
+ * Klucze z JWKS Auth projektu (`/auth/v1/.well-known/jwks.json`), które nie powinny podpisywać sesji:
+ * EC / OKP (ES256, EdDSA - lista NSA CNSA 2.0) i RSA < 3072 bity. Docelowo instancja Cloud podpisuje
+ * sesje sekretem HS256, a JWKS jest pusty. Zwraca opisy `kid (typ)`; nieczytelny JWKS = wyjątek.
+ */
+export function weakJwksKeys(jwks) {
+  if (!Array.isArray(jwks?.keys)) throw new Error('JWKS bez tablicy keys');
+  return jwks.keys.flatMap((key) => {
+    if (key.kty === 'RSA') {
+      const bits = Buffer.from(String(key.n ?? ''), 'base64url').length * 8;
+      return bits < 3072 ? [`${key.kid} (RSA ${bits})`] : [];
+    }
+    return [`${key.kid} (${key.kty}${key.crv ? ` ${key.crv}` : ''})`];
+  });
+}
+
 /** Jedyne tabele czytelne dla `anon` (słowniki strony publicznej). */
 export const ANON_READABLE_TABLES = ['offices', 'powiaty', 'gminy', 'case_categories'];
 
