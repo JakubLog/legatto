@@ -31,22 +31,27 @@ describe('guardDist', () => {
     const dir = dist({
       'index.html': 'fetch("https://x.example/rest/v1/offices")',
       '_app/a.js': 'const u = "/STORAGE/V1/object"; const f = "/functions/v1/x";',
-      'data/x.json': '{"k":"eyJhbGciOiJIUzI1NiJ9"}',
+      // Built at runtime: no JWT literal in the repository.
+      'data/x.json': `{"k":"${['eyJ' + 'hbGciOiJIUzI1NiJ9', 'eyJ' + 'yb2xlIjoiYW5vbiJ9', 'c2ln'].join('.')}"}`,
       'n/abc/index.html': 'https://abcdefgh.SupaBase.co',
     });
     expect(issues(dir).sort()).toEqual(
       [
         '_app/a.js: /storage/v1',
         '_app/a.js: /functions/v1',
-        'data/x.json: eyJ',
+        'data/x.json: JWT',
         'index.html: /rest/v1',
         'n/abc/index.html: supabase',
       ].sort(),
     );
   });
 
-  it('nie zgłasza „eyJ” w plikach binarnych, ale „supabase” tak', () => {
-    const dir = dist({ 'fonts/a.woff2': 'xxeyJxx', 'assets/b.png': 'supabase' });
+  it('nie zgłasza „eyJ” bez kształtu JWT (base64 klucza formularza) ani JWT w plikach binarnych', () => {
+    const dir = dist({
+      'data/form-key.json': '{"pub":"q1Zr+eyJ/9aB8c7DeyJ0QmV5SmhiR2NpT2lK+eyJh/eyJxyz=="}',
+      'fonts/a.woff2': ['eyJ' + 'hbGciOiJIUzI1NiJ9', 'eyJ' + 'yb2xlIjoiYW5vbiJ9', 'x'].join('.'),
+      'assets/b.png': 'supabase',
+    });
     expect(issues(dir)).toEqual(['assets/b.png: supabase']);
   });
 

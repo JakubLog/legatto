@@ -37,7 +37,7 @@ export default defineConfig(({ isSsrBuild }) => ({
         emptyOutDir: true,
         manifest: true,
         assetsDir: '_app',
-        // Bez data: URI (base64 mógłby przypadkiem zawierać wzorce strażnika zero-adres, np. „eyJ”).
+        // Bez data: URI (base64 mógłby przypadkiem zawierać wzorce strażnika zero-adres, np. „supabase”).
         assetsInlineLimit: 0,
         modulePreload: { polyfill: false },
         sourcemap: false,

@@ -8,16 +8,17 @@ import { join, relative, sep } from 'node:path';
 export const PAGES_MAX_FILES = 20_000;
 export const PAGES_MAX_FILE_BYTES = 25 * 1024 * 1024;
 
-/** Wzorce zawsze zakazane. `caseSensitive` - prefiks JWT „eyJ” (bez rozróżniania wielkości liter dałby fałszywe trafienia). */
-const FIXED_PATTERNS: { pattern: string; caseSensitive: boolean }[] = [
-  { pattern: '/rest/v1', caseSensitive: false },
-  { pattern: '/storage/v1', caseSensitive: false },
-  { pattern: '/functions/v1', caseSensitive: false },
-  { pattern: 'supabase', caseSensitive: false },
-  { pattern: 'eyJ', caseSensitive: true },
-];
+/** Wzorce zawsze zakazane (bez rozróżniania wielkości liter). */
+const FIXED_PATTERNS = ['/rest/v1', '/storage/v1', '/functions/v1', 'supabase'];
 
-/** Pliki tekstowe - sprawdzane w całości; binarne (obrazy, fonty) bez krótkiego wzorca „eyJ”. */
+/**
+ * JWT (klucz anon/service Supabase): nagłówek `eyJ…`, kropka, payload, kropka - jak strażnik publishera
+ * (legatto-node site-publisher guard.py). Samo „eyJ” trafia przypadkiem w base64 (klucz formularza
+ * X-Wing w data/form-key.json zawiera je w ok. 0,6% kluczy), a base64 nie ma kropek.
+ */
+const JWT = /eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\./;
+
+/** Pliki tekstowe - sprawdzane w całości; binarne (obrazy, fonty) bez wzorca JWT. */
 const TEXT_EXTENSIONS = new Set(['.html', '.js', '.mjs', '.css', '.json', '.txt', '.svg', '.xml', '.map', '.webmanifest', '']);
 
 export interface GuardFinding {
@@ -76,12 +77,10 @@ export function guardDist(dir: string, denyHosts: readonly string[]): GuardResul
     // Nazwa pliku też jest częścią publikacji (URL).
     const text = `${rel}\n${content.toString('latin1')}`;
     const lower = text.toLowerCase();
-    const isText = TEXT_EXTENSIONS.has(extension(rel));
-    for (const { pattern, caseSensitive } of FIXED_PATTERNS) {
-      if (caseSensitive && !isText) continue;
-      const found = caseSensitive ? text.includes(pattern) : lower.includes(pattern.toLowerCase());
-      if (found) findings.push({ file: rel, issue: pattern });
+    for (const pattern of FIXED_PATTERNS) {
+      if (lower.includes(pattern)) findings.push({ file: rel, issue: pattern });
     }
+    if (TEXT_EXTENSIONS.has(extension(rel)) && JWT.test(text)) findings.push({ file: rel, issue: 'JWT' });
     for (const host of hosts) {
       if (lower.includes(host)) findings.push({ file: rel, issue: `host ${host}` });
     }
