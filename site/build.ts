@@ -51,7 +51,7 @@ export function loadSiteConfig(file: string): SiteConfig {
   try {
     parseFormKey(parsed.data.form_key);
   } catch {
-    throw new ConfigError('site-config: form_key.kid nie pasuje do klucza x25519');
+    throw new ConfigError('site-config: form_key.kid nie pasuje do klucza X-Wing');
   }
   return parsed.data;
 }

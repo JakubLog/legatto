@@ -9,8 +9,9 @@ import {
 
 // Formularz zgłoszeń strony posła. Walidacja = kanoniczny schemat pakietu @legatto/public-submission
 // (ten sam sprawdza Worker i legatto-intake). Wysyłka przez strategię przekazaną do formularza:
-//   - sealed (strona statyczna): szyfrowanie w przeglądarce kluczem biura z /data/form-key.json,
-//     POST /api/submit do Workera (kontrakt: interfejs app↔publicsite §1),
+//   - sealed (strona statyczna): szyfrowanie w przeglądarce kluczem biura z /data/form-key.json
+//     (LGF2: XS1 = X-Wing + ChaCha20-Poly1305), POST /api/submit do Workera (kontrakt: interfejs
+//     app↔publicsite §1, packages/public-submission/SPEC.md),
 //   - edge (SPA w trybie Vercel): funkcja Supabase public-submit-case (src/lib/publicSubmitEdge.ts).
 // Moduł nie importuje klienta Supabase - trafia do bundla strony statycznej.
 
@@ -133,14 +134,14 @@ interface SealedOptions {
   host?: () => string;
 }
 
-/** Klucz publiczny biura z /data/form-key.json po weryfikacji kid (parseFormKey). */
+/** Klucz publiczny biura (X-Wing, 1216 B) z /data/form-key.json po weryfikacji kid (parseFormKey). */
 interface FormKeyMaterial {
   kid: string;
   publicKey: Uint8Array;
 }
 
 /**
- * Strategia strony statycznej: zgłoszenie szyfrowane w przeglądarce (sealed box kluczem biura),
+ * Strategia strony statycznej: zgłoszenie szyfrowane w przeglądarce (XS1 kluczem biura, slot „form”),
  * Worker widzi tylko szyfrogram. 409 stale_key = rotacja klucza: jedno przeładowanie klucza i ponowienie
  * (Worker sprawdza kid przed Turnstile, więc token nie jest jeszcze zużyty).
  */

@@ -167,6 +167,21 @@ describe('site cli: argumenty', () => {
     expect(result).toMatchObject({ code: 4, stdout: { ok: false, error: 'config' } });
   });
 
+  it('build: form_key LGF1 (x25519) albo kid niepasujący do klucza X-Wing -> kod 4', async () => {
+    const fixture = JSON.parse(readFileSync(join(FIXTURES, 'site-config.json'), 'utf8'));
+    const variants = {
+      lgf1: { ...fixture, form_key: { v: 1, kid: '0f6d2553ff0c0f44', x25519: 'E75P6uryBMf9M1j8nAByGIHRdCeBKCJ+xnTzf3/pe20=' } },
+      kid: { ...fixture, form_key: { ...fixture.form_key, kid: '0'.repeat(16) } },
+    };
+    for (const [name, config] of Object.entries(variants)) {
+      const file = join(tmp, `form-key-${name}.json`);
+      writeFileSync(file, JSON.stringify(config));
+      const result = await run(['build', '--snapshot', tmp, '--site-config', file, '--out', join(tmp, `fk-${name}`)]);
+      expect(result).toMatchObject({ code: 4, stdout: { ok: false, error: 'config' } });
+      expect(result.stderr.join('\n')).toMatch(name === 'kid' ? /form_key\.kid nie pasuje do klucza X-Wing/ : /site-config: /);
+    }
+  });
+
   it('build: brak builda strony -> kod 4', async () => {
     const result = await run(
       ['build', '--snapshot', tmp, '--site-config', join(FIXTURES, 'site-config.json'), '--out', join(tmp, 'z2')],

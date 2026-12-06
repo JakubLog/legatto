@@ -3,8 +3,14 @@
 
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { ed25519 } from '@noble/curves/ed25519.js';
-import { fromBase64, keyId, toBase64, x25519PublicKey } from '../../packages/public-submission/src/index';
+import {
+  formKeyPublic,
+  fromBase64,
+  HS1_PUBLIC_SIZE,
+  hs1PublicKeyWellFormed,
+  keyId,
+  toBase64,
+} from '../../packages/public-submission/src/index';
 
 export class ConfigError extends Error {
   constructor(message: string) {
@@ -33,15 +39,16 @@ export const DEFAULTS = {
   queuesTokenFile: '/run/credentials/legatto-cf-queues-token',
   caFile: '/etc/legatto/ca/cloudflare-api.pem',
   apiBase: 'https://api.cloudflare.com/client/v4',
-  formKeyFile: '/run/credentials/legatto-form-x25519',
+  formKeyFile: '/run/credentials/legatto-form-key',
   signersDir: '/etc/legatto/intake/signers.d',
   dbPasswordFile: '/run/credentials/legatto-db-intake',
-  selftestKeyFile: '/run/credentials/legatto-selftest-ed25519',
+  selftestKeyFile: '/run/credentials/legatto-selftest-key',
 } as const;
 
 /**
- * Klucze prywatne formularza: linie `<kid16hex> <base64 32 B>`; pierwsza = aktualny, kolejne =
- * poprzednie (okno rotacji). kid musi zgadzać się z kluczem publicznym wyliczonym z prywatnego.
+ * Klucze prywatne formularza (credential legatto-form-key): linie `<kid16hex> <base64 seed X-Wing 32 B>`;
+ * pierwsza = aktualny, kolejne = poprzednie (okno rotacji). kid musi zgadzać się z kluczem publicznym
+ * (1216 B) wyliczonym z seeda.
  */
 export function parseFormKeys(text: string): Map<string, Uint8Array> {
   const keys = new Map<string, Uint8Array>();
@@ -51,7 +58,7 @@ export function parseFormKeys(text: string): Map<string, Uint8Array> {
     const match = /^([0-9a-f]{16})\s+([A-Za-z0-9+/]{43}=)$/.exec(trimmed);
     if (!match) throw new ConfigError(`plik kluczy formularza: niepoprawna linia ${index + 1}`);
     const secret = fromBase64(match[2]);
-    if (keyId(x25519PublicKey(secret)) !== match[1]) {
+    if (keyId(formKeyPublic(secret)) !== match[1]) {
       throw new ConfigError(`plik kluczy formularza: kid w linii ${index + 1} nie pasuje do klucza`);
     }
     keys.set(match[1], secret);
@@ -61,10 +68,10 @@ export function parseFormKeys(text: string): Map<string, Uint8Array> {
 }
 
 export function formatFormKeyLine(secret: Uint8Array): string {
-  return `${keyId(x25519PublicKey(secret))} ${toBase64(secret)}`;
+  return `${keyId(formKeyPublic(secret))} ${toBase64(secret)}`;
 }
 
-/** Klucze publiczne Workera: pliki *.pub z base64 surowego klucza Ed25519 (32 B). */
+/** Klucze publiczne Workera: pliki *.pub z base64 surowego klucza HS1 (Ed25519 ‖ ML-DSA-65, 1984 B). */
 export function loadSigners(dir: string): Map<string, Uint8Array> {
   let names: string[];
   try {
@@ -81,12 +88,8 @@ export function loadSigners(dir: string): Map<string, Uint8Array> {
     } catch {
       throw new ConfigError(`${name}: niepoprawny base64`);
     }
-    if (pub.length !== 32) throw new ConfigError(`${name}: klucz Ed25519 musi mieć 32 B`);
-    try {
-      ed25519.Point.fromBytes(pub);
-    } catch {
-      throw new ConfigError(`${name}: to nie jest punkt Ed25519`);
-    }
+    if (pub.length !== HS1_PUBLIC_SIZE) throw new ConfigError(`${name}: klucz HS1 musi mieć 1984 B`);
+    if (!hs1PublicKeyWellFormed(pub)) throw new ConfigError(`${name}: część Ed25519 to nie jest poprawny punkt`);
     signers.set(keyId(pub), pub);
   }
   if (signers.size === 0) throw new ConfigError(`brak kluczy Workera w ${dir}`);

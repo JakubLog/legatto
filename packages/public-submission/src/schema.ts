@@ -132,7 +132,7 @@ export const plaintextEnvelopeSchema = z.discriminatedUnion('kind', [
 
 export type PlaintextEnvelope = z.infer<typeof plaintextEnvelopeSchema>;
 
-/** Metadane dopisywane przez Workera (zaszyfrowane osobnym sealed boxem). */
+/** Metadane dopisywane przez Workera (zaszyfrowane osobno, XS1 slot „meta”). */
 export const metaSchema = z
   .object({
     v: z.literal(1),
@@ -145,12 +145,13 @@ export const metaSchema = z
 
 export type EnvelopeMeta = z.infer<typeof metaSchema>;
 
-/** Klucz publiczny formularza publikowany na stronie (/data/form-key.json). */
+/** Klucz publiczny formularza publikowany na stronie (/data/form-key.json): X-Wing, 1216 B w base64. */
 export const formKeySchema = z
   .object({
-    v: z.literal(1),
+    v: z.literal(2),
     kid: z.string().regex(/^[0-9a-f]{16}$/),
-    x25519: z.string().regex(/^[A-Za-z0-9+/]{43}=$/),
+    alg: z.literal('xwing'),
+    pub: z.string().regex(/^[A-Za-z0-9+/]{1622}==$/),
   })
   .strict();
 

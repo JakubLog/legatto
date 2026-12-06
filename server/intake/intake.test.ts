@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -8,16 +8,17 @@ import vectors from '../../packages/public-submission/test/vectors.json';
 import {
   buildEnvelope,
   encryptPlaintext,
+  formKeyRandomSecret,
   fromBase64,
   KIND_SUBMISSION,
   pad,
   seal,
+  SLOT_FORM,
   toBase64,
-  x25519RandomSecret,
   type EnvelopeMeta,
   type SubmissionPlaintext,
 } from '../../packages/public-submission/src/index';
-import { ConfigError, formatFormKeyLine, parseFormKeys } from './config';
+import { ConfigError, formatFormKeyLine, loadSigners, parseFormKeys } from './config';
 import { runFetch } from './fetch';
 import { HttpClient } from './http';
 import { runProcess, type SubmitFn } from './process';
@@ -27,10 +28,10 @@ import { Spool, type AckRecord } from './spool';
 const ACCOUNT = 'a'.repeat(32);
 const FORMS = 'b'.repeat(32);
 const DLQ = 'c'.repeat(32);
-const officeSecret = fromBase64(vectors.keys.office_x25519_secret);
-const officePublic = fromBase64(vectors.keys.office_x25519_public);
-const workerSeed = fromBase64(vectors.keys.worker_ed25519_seed);
-const signers = new Map([[vectors.keys.worker_kid, fromBase64(vectors.keys.worker_ed25519_public)]]);
+const officeSecret = fromBase64(vectors.keys.office_seed);
+const officePublic = fromBase64(vectors.keys.office_public);
+const workerSecret = fromBase64(vectors.keys.worker_hs1_secret);
+const signers = new Map([[vectors.keys.worker_kid, fromBase64(vectors.keys.worker_hs1_public)]]);
 const officeKeys = new Map([[vectors.keys.office_kid, officeSecret]]);
 const RECEIVED_AT = Date.parse('2026-11-21T12:00:01.000Z');
 const now = () => RECEIVED_AT + 60_000;
@@ -40,7 +41,7 @@ function envelopeFor(plaintext: SubmissionPlaintext, receivedAt = RECEIVED_AT): 
     buildEnvelope({
       kind: KIND_SUBMISSION,
       officePublic,
-      signerSeed: workerSeed,
+      signerSecret: workerSecret,
       receivedAt,
       meta: vectors.submission.meta as EnvelopeMeta,
       ct: encryptPlaintext(plaintext, officePublic),
@@ -241,7 +242,7 @@ describe('intake: fetch → process → ack (dwa procesy)', () => {
     spool.writeAtomic(spool.inbox, 'nokey', JSON.stringify({ v: 1, queue: 'dlq', msg_id: 'nokey', lease_id: 'l2', attempts: 1, timestamp_ms: 0, body_b64: valid }));
     spool.writeAtomic(spool.inbox, 'broken', '{"v":1,');
     const submit: SubmitFn = async () => 'inserted';
-    const res = await runProcess(spool, { signers, officeKeys: new Map([['0'.repeat(16), x25519RandomSecret()]]), submit, now });
+    const res = await runProcess(spool, { signers, officeKeys: new Map([['0'.repeat(16), formKeyRandomSecret()]]), submit, now });
     expect(res).toMatchObject({ quarantined: 3, inserted: 0 });
     const reasons = Object.fromEntries(
       ['old', 'nokey', 'broken'].map((id) => [id, JSON.parse(readFileSync(join(spool.quarantine, `${id}.json`), 'utf8')).reason]),
@@ -253,9 +254,9 @@ describe('intake: fetch → process → ack (dwa procesy)', () => {
 
   it('niepoprawna treść formularza trafia do SQL jako invalid (pokwitowanie, nie kwarantanna)', async () => {
     const plaintext = { ...vectors.submission.plaintext, form: { ...vectors.submission.plaintext.form, title: 'abc' } };
-    const ct = seal(pad(new TextEncoder().encode(JSON.stringify(plaintext)), 24_576), officePublic);
+    const ct = seal(pad(new TextEncoder().encode(JSON.stringify(plaintext)), 24_576), officePublic, SLOT_FORM);
     const body = toBase64(
-      buildEnvelope({ kind: KIND_SUBMISSION, officePublic, signerSeed: workerSeed, receivedAt: RECEIVED_AT, meta: vectors.submission.meta as EnvelopeMeta, ct }),
+      buildEnvelope({ kind: KIND_SUBMISSION, officePublic, signerSecret: workerSecret, receivedAt: RECEIVED_AT, meta: vectors.submission.meta as EnvelopeMeta, ct }),
     );
     spool.writeAtomic(spool.inbox, 'inv', JSON.stringify({ v: 1, queue: 'forms', msg_id: 'inv', lease_id: 'l', attempts: 1, timestamp_ms: 0, body_b64: body }));
     let seen: Record<string, unknown> | null = null;
@@ -271,17 +272,75 @@ describe('intake: fetch → process → ack (dwa procesy)', () => {
     expect(res.rejected).toBe(1);
     expect(seen).toMatchObject({ invalid: 'title' });
   });
+
+  it('wektory LGF2: submission i selftest zapisane z ref; każdy negatyw w kwarantannie z powodem z wektora', async () => {
+    const inbox = (id: string, body: Uint8Array | string) =>
+      spool.writeAtomic(
+        spool.inbox,
+        id,
+        JSON.stringify({ v: 1, queue: 'forms', msg_id: id, lease_id: `l-${id}`, attempts: 1, timestamp_ms: 0, body_b64: typeof body === 'string' ? body : toBase64(body) }),
+      );
+    inbox('vec-submission', vectors.submission.envelope_b64);
+    inbox('vec-selftest', vectors.selftest.envelope_b64);
+    const base = fromBase64(vectors.submission.envelope_b64);
+    for (const n of vectors.negatives) {
+      let bytes: Uint8Array = base.slice();
+      if (n.envelope_b64) bytes = fromBase64(n.envelope_b64);
+      else if (n.truncate !== undefined) bytes = base.slice(0, n.truncate);
+      else if (n.append !== undefined) bytes = new Uint8Array([...base, ...new Uint8Array(n.append)]);
+      for (const p of n.patch ?? []) {
+        if ('xor' in p) bytes[p.offset] ^= p.xor;
+        else bytes.set(Buffer.from(p.hex, 'hex'), p.offset);
+      }
+      inbox(`neg-${n.label}`, bytes);
+    }
+    const calls: Record<string, unknown>[] = [];
+    const res = await runProcess(spool, {
+      signers,
+      officeKeys,
+      submit: async (p) => {
+        calls.push(p);
+        return p.kind === 'selftest' ? 'selftest' : 'inserted';
+      },
+      now,
+    });
+    expect(res).toMatchObject({ inserted: 1, quarantined: vectors.negatives.length, retry: 0 });
+    expect(res.selftest).toEqual([{ marker: vectors.selftest.plaintext.marker, outcome: 'selftest' }]);
+    expect(calls.map((c) => [c.kind, c.ref]).sort()).toEqual([
+      ['selftest', vectors.selftest.ref],
+      ['submission', vectors.submission.ref],
+    ]);
+    for (const n of vectors.negatives) {
+      expect([n.label, JSON.parse(readFileSync(join(spool.quarantine, `neg-${n.label}.json`), 'utf8')).reason]).toEqual([n.label, n.error]);
+    }
+  });
 });
 
-describe('config: plik kluczy formularza', () => {
-  it('format linii i weryfikacja kid', () => {
-    const a = x25519RandomSecret();
-    const b = x25519RandomSecret();
+describe('config: plik kluczy formularza i klucze Workera', () => {
+  it('format linii i weryfikacja kid (seed X-Wing)', () => {
+    const a = formKeyRandomSecret();
+    const b = formKeyRandomSecret();
     const keys = parseFormKeys(`${formatFormKeyLine(a)}\n# poprzedni\n${formatFormKeyLine(b)}\n`);
     expect([...keys.keys()].length).toBe(2);
     const [kid] = formatFormKeyLine(a).split(' ');
     expect(() => parseFormKeys(`${kid} ${formatFormKeyLine(b).split(' ')[1]}`)).toThrow(ConfigError);
     expect(() => parseFormKeys('')).toThrow(ConfigError);
+    expect(parseFormKeys(vectors.keys.office_key_line).get(vectors.keys.office_kid)).toEqual(officeSecret);
+  });
+
+  it('signers.d: klucz HS1 1984 B; stary klucz Ed25519 32 B i zły punkt odrzucone', () => {
+    const dir = join(root, 'signers.d');
+    mkdirSync(dir);
+    writeFileSync(join(dir, 'worker.pub'), `${vectors.keys.worker_hs1_public}\n`);
+    expect(loadSigners(dir)).toEqual(signers);
+    writeFileSync(join(dir, 'old.pub'), toBase64(fromBase64(vectors.keys.worker_hs1_public).subarray(0, 32)));
+    expect(() => loadSigners(dir)).toThrow(/1984 B/);
+    const smallOrder = fromBase64(vectors.keys.worker_hs1_public);
+    smallOrder.set([1, ...new Uint8Array(31)], 0);
+    writeFileSync(join(dir, 'old.pub'), toBase64(smallOrder));
+    expect(() => loadSigners(dir)).toThrow(ConfigError);
+    rmSync(join(dir, 'old.pub'));
+    expect(() => loadSigners(join(root, 'brak'))).toThrow(ConfigError);
   });
 });
 

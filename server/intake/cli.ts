@@ -13,12 +13,14 @@ import { parseArgs } from 'node:util';
 import {
   buildSelftestRequest,
   encryptPlaintext,
+  FORM_KEY_ALG,
+  formKeyPublic,
+  formKeyRandomSecret,
   fromBase64,
+  HS1_SECRET_SIZE,
   keyId,
   parseFormKey,
   toBase64,
-  x25519PublicKey,
-  x25519RandomSecret,
 } from '../../packages/public-submission/src/index';
 import { errorSummary } from '../../api/_lib/log-safe';
 import { ConfigError, DEFAULTS, env, formatFormKeyLine, loadSigners, parseFormKeys, readSecretFile } from './config';
@@ -32,7 +34,7 @@ import { Spool } from './spool';
 const USAGE = `Użycie: intake.mjs <fetch|process|keygen|selftest> [opcje]
   fetch                                   ack z acks/, pull do inbox/ (env LEGATTO_CF_*)
   process                                 inbox/ -> baza -> acks/ (klucz, signers.d, PG*)
-  keygen --out FILE [--previous FILE]     nowy klucz X25519 formularza (stdout: kid, klucz publiczny)
+  keygen --out FILE [--previous FILE]     nowy klucz X-Wing formularza (stdout: kid, alg, pub)
   selftest --site https://HOST --marker HEX32 [--mode ping|verify]`;
 
 class UsageError extends Error {}
@@ -83,7 +85,7 @@ async function cmdProcess(): Promise<number> {
 function cmdKeygen(args: string[]): number {
   const { values } = parseArgs({ args, options: { out: { type: 'string' }, previous: { type: 'string' } }, strict: true });
   if (!values.out) throw new UsageError('keygen: wymagane --out FILE');
-  const secret = x25519RandomSecret();
+  const secret = formKeyRandomSecret();
   const lines = [formatFormKeyLine(secret)];
   if (values.previous) {
     const previous = parseFormKeys(readSecretFile(values.previous));
@@ -99,9 +101,9 @@ function cmdKeygen(args: string[]): number {
   } finally {
     closeSync(fd);
   }
-  const publicKey = x25519PublicKey(secret);
+  const publicKey = formKeyPublic(secret);
   secret.fill(0);
-  print({ kid: keyId(publicKey), x25519: toBase64(publicKey) });
+  print({ kid: keyId(publicKey), alg: FORM_KEY_ALG, pub: toBase64(publicKey) });
   return 0;
 }
 
@@ -120,16 +122,16 @@ async function cmdSelftest(args: string[]): Promise<number> {
   if (values.mode !== 'ping' && values.mode !== 'verify') throw new UsageError('selftest: --mode ping|verify');
 
   const formKey = parseFormKey(JSON.parse(readFileSync(env('LEGATTO_FORM_PUB_FILE'), 'utf8')) as unknown);
-  const seed = fromBase64(readSecretFile(env('LEGATTO_SELFTEST_KEY_FILE', DEFAULTS.selftestKeyFile)));
-  if (seed.length !== 32) throw new ConfigError('klucz selftest: oczekiwano 32 B (base64)');
+  const selftestSecret = fromBase64(readSecretFile(env('LEGATTO_SELFTEST_KEY_FILE', DEFAULTS.selftestKeyFile)));
+  if (selftestSecret.length !== HS1_SECRET_SIZE) throw new ConfigError('klucz selftest: oczekiwano klucza HS1 64 B (base64)');
 
   const ts = new Date().toISOString();
   const ct = encryptPlaintext(
     { v: 1, id: randomUUID(), ts, kind: 'selftest', site: site.host, form: null, marker: values.marker, mode: values.mode },
     formKey.publicKey,
   );
-  const request = buildSelftestRequest(ct, formKey.kid, seed, ts, randomBytes(16).toString('hex'));
-  seed.fill(0);
+  const request = buildSelftestRequest(ct, formKey.kid, selftestSecret, ts, randomBytes(16).toString('hex'));
+  selftestSecret.fill(0);
   const res = await new HttpClient().request(
     'POST',
     new URL('/api/selftest', site).toString(),
