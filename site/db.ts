@@ -1,5 +1,6 @@
-// Połączenie z bazą jako rola legatto_publisher (EXECUTE tylko service_site_publisher_claim/finish
-// i service_site_snapshot). Sieć: legatto-int (tylko db). Hasło z credentials systemd, nigdy z env.
+// Połączenie z bazą jako rola legatto_publisher (EXECUTE tylko service_site_publisher_claim/finish,
+// service_site_snapshot i service_site_reject_newsletter). Sieć: legatto-int (tylko db). Hasło z
+// credentials systemd, nigdy z env.
 
 import { readFileSync } from 'node:fs';
 import './nodeRequire';
@@ -15,6 +16,8 @@ function env(name: string, fallback: string): string {
 export interface PublisherDb {
   claim(): Promise<{ job: string | null; reason: string | null }>;
   snapshot(): Promise<unknown>;
+  /** Cofa zgłoszenie publikacji szkicu newslettera; true = wiersz zmieniony (szkic, nieopublikowany). */
+  rejectNewsletter(slug: string, reason: string): Promise<boolean>;
   finish(job: string, status: 'ok' | 'failed', deploymentId: string | null, error: string | null): Promise<void>;
   close(): Promise<void>;
 }
@@ -51,6 +54,13 @@ export async function connectPublisherDb(): Promise<PublisherDb> {
     async snapshot() {
       const res = await client.query<{ snapshot: unknown }>('select public.service_site_snapshot() as snapshot');
       return res.rows[0]?.snapshot ?? null;
+    },
+    async rejectNewsletter(slug, reason) {
+      const res = await client.query<{ rejected: boolean }>(
+        'select public.service_site_reject_newsletter($1::text, $2::text) as rejected',
+        [slug, reason],
+      );
+      return res.rows[0]?.rejected === true;
     },
     async finish(job, status, deploymentId, error) {
       await client.query('select public.service_site_publisher_finish($1::uuid, $2::text, $3::text, $4::text)', [

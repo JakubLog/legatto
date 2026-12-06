@@ -38,6 +38,10 @@ interface RunResult {
   stderr: string[];
 }
 
+/** Migawka z atrapy bazy i slugi szkiców, które atrapa `service_site_reject_newsletter` wycofa. */
+let dbSnapshot: unknown = DB_SNAPSHOT;
+let rejectableSlugs = new Set<string>();
+
 function fakeDb(calls: string[]): PublisherDb {
   return {
     claim: async () => {
@@ -46,7 +50,11 @@ function fakeDb(calls: string[]): PublisherDb {
     },
     snapshot: async () => {
       calls.push('snapshot');
-      return structuredClone(DB_SNAPSHOT);
+      return structuredClone(dbSnapshot);
+    },
+    rejectNewsletter: async (slug, reason) => {
+      calls.push(`reject ${slug} ${reason}`);
+      return rejectableSlugs.has(slug);
     },
     finish: async (job, status, deploymentId, error) => {
       calls.push(`finish ${job} ${status} ${deploymentId} ${error}`);
@@ -329,5 +337,51 @@ describe('site cli: snapshot + build na fixture', () => {
     expect(result.code).toBe(20);
     expect(result.stdout).toMatchObject({ ok: false, error: 'zero_address' });
     expect(result.stderr.join('\n')).toContain('index.html: host crm.biuro.example');
+  });
+});
+
+describe('site cli: szkic newslettera odrzucony przez strażnika nie blokuje publikacji', () => {
+  const POISON = { slug: 'ZzZzZzZzZzZzZzZz', subject: 'Szkic', html_web: '<p>supabase</p>', published_at: '2026-11-22T09:00:00+00:00' };
+
+  async function snapshotWithPoison(dir: string, rejectable: string[]): Promise<{ result: RunResult; calls: string[] }> {
+    const base = DB_SNAPSHOT as { newsletters: unknown[] };
+    dbSnapshot = { ...base, newsletters: [...base.newsletters, POISON] };
+    rejectableSlugs = new Set(rejectable);
+    const calls: string[] = [];
+    try {
+      return { result: await run(['snapshot', '--out', dir, '--storage-url', storageUrl], calls), calls };
+    } finally {
+      dbSnapshot = DB_SNAPSHOT;
+      rejectableSlugs = new Set();
+    }
+  }
+
+  const build = (snapshot: string, out: string) =>
+    run(['build', '--snapshot', snapshot, '--site-config', join(FIXTURES, 'site-config.json'), '--out', out]);
+
+  it('snapshot wycofuje szkic z trafieniem i pomija go; build kończy się 0', async () => {
+    const dir = join(tmp, 'snapshot-poison');
+    const { result, calls } = await snapshotWithPoison(dir, [POISON.slug]);
+    expect(result.code).toBe(0);
+    expect(result.stdout).toMatchObject({ ok: true, rejected_newsletters: [POISON.slug] });
+    expect(calls).toEqual(['snapshot', 'close', `reject ${POISON.slug} zero_address_app`, 'close']);
+    const snapshot = JSON.parse(readFileSync(join(dir, 'snapshot.json'), 'utf8')) as { newsletters: { slug: string }[] };
+    expect(snapshot.newsletters.map((n) => n.slug)).toEqual(['AbCdEfGhIjKlMnOp']);
+
+    const built = await build(dir, join(tmp, 'dist-poison'));
+    expect(built.code).toBe(0);
+    expect(existsSync(join(tmp, 'dist-poison', 'n', POISON.slug))).toBe(false);
+  });
+
+  it('wydania, którego baza nie wycofa (wysłane/opublikowane), nie pomija - build nadal kod 20', async () => {
+    const dir = join(tmp, 'snapshot-poison-sent');
+    const { result, calls } = await snapshotWithPoison(dir, []);
+    expect(result.code).toBe(0);
+    expect(result.stdout).not.toHaveProperty('rejected_newsletters');
+    expect(calls).toContain(`reject ${POISON.slug} zero_address_app`);
+
+    const built = await build(dir, join(tmp, 'dist-poison-sent'));
+    expect(built.code).toBe(20);
+    expect(built.stderr.join('\n')).toContain(`n/${POISON.slug}/index.html: supabase`);
   });
 });

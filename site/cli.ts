@@ -16,7 +16,9 @@
 //
 // Komendy:
 //   claim                                             zajęcie joba publikacji -> {"job","reason"}
-//   snapshot --out DIR [--storage-url URL]            DIR/snapshot.json + DIR/assets/<sha256>.<ext>
+//   snapshot --out DIR [--storage-url URL]            DIR/snapshot.json + DIR/assets/<sha256>.<ext>;
+//                                                     szkic newslettera z trafieniem strażnika zero-adres:
+//                                                     zgłoszenie wycofane w bazie, pominięty (rejected_newsletters)
 //   build --snapshot DIR --site-config FILE --out DIST [--deny-host H]...
 //                                                     strona statyczna + strażnik zero-adres
 //   finish --job UUID --status ok|failed [--deployment-id ID] [--error CODE]
@@ -33,6 +35,7 @@ import { parseArgs } from 'node:util';
 import { siteSnapshotSchema } from '../src/lib/siteSnapshot';
 import { BuildError, buildSite, ConfigError, loadSiteConfig, type RenderModule } from './build';
 import { connectPublisherDb, type PublisherDb } from './db';
+import { scanText } from './guard';
 import { nodeStorageFetch, prepareSnapshot, StorageError, writeSnapshotFile } from './snapshot';
 
 export const EXIT = { ok: 0, error: 1, usage: 2, config: 4, guard: 20 } as const;
@@ -130,8 +133,34 @@ async function cmdSnapshot(args: string[], io: CliIo): Promise<number> {
     fetch: nodeStorageFetch(),
     warn: (message) => io.stderr(`snapshot: ${message}`),
   });
-  const sha256 = writeSnapshotFile(outDir, prepared.snapshot);
-  io.stdout(JSON.stringify({ ok: true, assets: prepared.assets, sha256 }));
+
+  // html_web szkicu to treść redakcji: trafienie strażnika zero-adres odrzuciłoby build całej strony
+  // przy każdej kolejnej publikacji. Baza cofa zgłoszenie publikacji takiego szkicu, a migawka go
+  // pomija. Wydania wysłanego albo już opublikowanego baza nie cofa (false) - zostaje w migawce
+  // i build odrzuca stronę jak dotąd. Bez --deny-host: hosty sprawdza dopiero build.
+  const flagged = prepared.snapshot.newsletters.filter(
+    (issue) =>
+      issue.html_web.trim() &&
+      scanText(`n/${issue.slug}/index.html`, Buffer.from(issue.html_web, 'utf8').toString('latin1'), []).length > 0,
+  );
+  const rejected: string[] = [];
+  if (flagged.length > 0) {
+    await withDb(io, async (db) => {
+      for (const issue of flagged) {
+        if (await db.rejectNewsletter(issue.slug, 'zero_address_app')) rejected.push(issue.slug);
+      }
+    });
+  }
+  for (const slug of rejected) {
+    io.stderr(`snapshot: newsletter ${slug} odrzucony przez strażnika zero-adres - zgłoszenie publikacji wycofane`);
+  }
+  const snapshot = rejected.length
+    ? { ...prepared.snapshot, newsletters: prepared.snapshot.newsletters.filter((n) => !rejected.includes(n.slug)) }
+    : prepared.snapshot;
+  const sha256 = writeSnapshotFile(outDir, snapshot);
+  io.stdout(
+    JSON.stringify({ ok: true, assets: prepared.assets, sha256, ...(rejected.length ? { rejected_newsletters: rejected } : {}) }),
+  );
   return EXIT.ok;
 }
 

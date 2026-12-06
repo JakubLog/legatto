@@ -184,6 +184,157 @@ end $$;
 rollback;
 
 -- ---------------------------------------------------------------------------
+-- A6/A8: zgłoszenie publikacji newslettera tylko przez zarządzającego, wycofanie
+-- zgłoszenia szkicu (panel i publisher), szkic wycofany znika z migawki
+-- ---------------------------------------------------------------------------
+begin;
+update public.app_settings set value = '"https://jan-kowalski.pl"' where key = 'public_site_url';
+-- Pracownik z 2FA (nie zarządza newsletterem) i opiekun obszaru Newsletter z 2FA.
+insert into auth.users (id, email, aud, role, instance_id)
+values ('66666666-6666-4666-8666-666666666666', 'pracownik2@test.local', 'authenticated', 'authenticated', '00000000-0000-0000-0000-000000000000'),
+       ('77777777-7777-4777-8777-777777777777', 'opiekun@test.local', 'authenticated', 'authenticated', '00000000-0000-0000-0000-000000000000');
+insert into public.profiles (id, email, full_name, role)
+values ('66666666-6666-4666-8666-666666666666', 'pracownik2@test.local', 'Ewa Pracownik', 'pracownik'),
+       ('77777777-7777-4777-8777-777777777777', 'opiekun@test.local', 'Olga Opiekun', 'pracownik');
+insert into auth.sessions (id, user_id, created_at, updated_at, aal)
+values ('66666666-0000-4000-8000-000000000001', '66666666-6666-4666-8666-666666666666', now(), now(), 'aal2'),
+       ('77777777-0000-4000-8000-000000000001', '77777777-7777-4777-8777-777777777777', now(), now(), 'aal2');
+insert into auth.mfa_factors (id, user_id, friendly_name, factor_type, status, created_at, updated_at)
+values ('66666666-0000-4000-8000-000000000002', '66666666-6666-4666-8666-666666666666', 't', 'totp', 'verified', now(), now()),
+       ('77777777-0000-4000-8000-000000000002', '77777777-7777-4777-8777-777777777777', 't', 'totp', 'verified', now(), now());
+insert into public.module_owners (module, user_id, position)
+values ('newsletter', '77777777-7777-4777-8777-777777777777', 1);
+insert into public.newsletter_issues (id, subject, template, html_web, created_by)
+values ('88888888-8888-4888-8888-888888888881', 'Szkic posła', '{}', '<p>supabase</p>', '11111111-1111-4111-8111-111111111111'),
+       ('88888888-8888-4888-8888-888888888882', 'Własny szkic pracownika', '{}', '<p>tekst</p>', '66666666-6666-4666-8666-666666666666'),
+       ('88888888-8888-4888-8888-888888888883', 'Szkic opiekuna', '{}', '<p>eyJ</p>', '77777777-7777-4777-8777-777777777777');
+
+create or replace function pg_temp.as_user(p_user uuid, p_session uuid) returns void language plpgsql as $$
+begin
+  perform set_config('role', 'authenticated', true);
+  perform set_config('request.jwt.claims', json_build_object(
+    'sub', p_user, 'role', 'authenticated', 'aal', 'aal2', 'session_id', p_session)::text, true);
+  perform set_config('request.headers', '{}', true);
+end $$;
+
+-- Pracownik spoza opiekunów: ani cudzego, ani własnego szkicu nie zgłosi.
+select pg_temp.as_user('66666666-6666-4666-8666-666666666666', '66666666-0000-4000-8000-000000000001');
+do $$
+begin
+  begin
+    perform public.request_newsletter_publication('88888888-8888-4888-8888-888888888881');
+    raise exception 'FAIL: pracownik zgłosił cudzy szkic do publikacji';
+  exception when insufficient_privilege then null;
+  end;
+  begin
+    perform public.request_newsletter_publication('88888888-8888-4888-8888-888888888882');
+    raise exception 'FAIL: pracownik zgłosił własny szkic do publikacji';
+  exception when insufficient_privilege then null;
+  end;
+end $$;
+reset role;
+do $$
+begin
+  if exists (select 1 from public.newsletter_issues
+              where id in ('88888888-8888-4888-8888-888888888881', '88888888-8888-4888-8888-888888888882')
+                and web_publish_requested_at is not null) then
+    raise exception 'FAIL: odrzucone zgłoszenie zmieniło wydanie';
+  end if;
+end $$;
+
+-- Opiekun obszaru Newsletter i Poseł zgłaszają.
+select pg_temp.as_user('77777777-7777-4777-8777-777777777777', '77777777-0000-4000-8000-000000000001');
+select public.request_newsletter_publication('88888888-8888-4888-8888-888888888881') is not null as ok \gset
+select public.request_newsletter_publication('88888888-8888-4888-8888-888888888883') is not null as ok \gset
+select pg_temp.as_posel(null);
+select public.request_newsletter_publication('88888888-8888-4888-8888-888888888882') is not null as ok \gset
+
+-- Wycofanie zgłoszenia: pracownik spoza opiekunów nie może, opiekun może.
+select pg_temp.as_user('66666666-6666-4666-8666-666666666666', '66666666-0000-4000-8000-000000000001');
+do $$
+begin
+  perform public.withdraw_newsletter_publication('88888888-8888-4888-8888-888888888882');
+  raise exception 'FAIL: pracownik wycofał zgłoszenie publikacji';
+exception when insufficient_privilege then null;
+end $$;
+select pg_temp.as_user('77777777-7777-4777-8777-777777777777', '77777777-0000-4000-8000-000000000001');
+do $$
+begin
+  perform public.withdraw_newsletter_publication('88888888-8888-4888-8888-888888888881');
+  begin
+    perform public.service_site_reject_newsletter('x', 'zero_address');
+    raise exception 'FAIL: authenticated wywołał service_site_reject_newsletter';
+  exception when insufficient_privilege then null;
+  end;
+end $$;
+reset role;
+do $$
+begin
+  if (select web_publish_requested_at from public.newsletter_issues
+       where id = '88888888-8888-4888-8888-888888888881') is not null then
+    raise exception 'FAIL: wycofanie nie wyczyściło zgłoszenia';
+  end if;
+  if not exists (select 1 from public.audit_log where action = 'newsletter.publish_withdrawn'
+                   and entity_id = '88888888-8888-4888-8888-888888888881') then
+    raise exception 'FAIL: brak audytu newsletter.publish_withdrawn';
+  end if;
+end $$;
+
+-- Publisher odrzuca szkic po slugu; wydanie znika z migawki. Opublikowanego nie wycofa nikt.
+select slug as rejected_slug from public.newsletter_issues where id = '88888888-8888-4888-8888-888888888883' \gset
+select set_config('test.slug', :'rejected_slug', true);
+set role legatto_publisher;
+do $$
+declare
+  v_snap jsonb;
+begin
+  v_snap := public.service_site_snapshot();
+  if (select count(*) from jsonb_array_elements(v_snap -> 'newsletters')) <> 2 then
+    raise exception 'FAIL: migawka przed odrzuceniem %', v_snap -> 'newsletters';
+  end if;
+  begin
+    perform public.service_site_reject_newsletter(current_setting('test.slug'), 'Zła Reguła');
+    raise exception 'FAIL: niepoprawny powód odrzucenia przyjęty';
+  exception when invalid_parameter_value then null;
+  end;
+end $$;
+do $$
+declare
+  v_snap jsonb;
+begin
+  if not public.service_site_reject_newsletter(current_setting('test.slug'), 'zero_address_app') then
+    raise exception 'FAIL: publisher nie odrzucił szkicu';
+  end if;
+  if public.service_site_reject_newsletter(current_setting('test.slug'), 'zero_address_app') then
+    raise exception 'FAIL: drugie odrzucenie zmieniło wiersz';
+  end if;
+  v_snap := public.service_site_snapshot();
+  if exists (select 1 from jsonb_array_elements(v_snap -> 'newsletters') n
+              where n ->> 'slug' = current_setting('test.slug')) then
+    raise exception 'FAIL: odrzucony szkic nadal w migawce';
+  end if;
+end $$;
+reset role;
+update public.newsletter_issues set web_published_at = now() where id = '88888888-8888-4888-8888-888888888882';
+select pg_temp.as_posel(null);
+do $$
+begin
+  perform public.withdraw_newsletter_publication('88888888-8888-4888-8888-888888888882');
+  raise exception 'FAIL: wycofano opublikowane wydanie';
+exception when invalid_parameter_value then null;
+end $$;
+reset role;
+do $$
+begin
+  if not exists (select 1 from public.audit_log where action = 'newsletter.publish_rejected'
+                   and entity_id = '88888888-8888-4888-8888-888888888883'
+                   and metadata ->> 'reason' = 'zero_address_app') then
+    raise exception 'FAIL: brak audytu newsletter.publish_rejected';
+  end if;
+end $$;
+rollback;
+
+-- ---------------------------------------------------------------------------
 -- A6: anon bez get_public_* i słowników
 -- ---------------------------------------------------------------------------
 begin;

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useForm, type FieldErrors } from 'react-hook-form';
 import { zodFormResolver } from '@/lib/zodForm';
-import { ArrowLeft, ArrowRight, Check, Copy, Globe, Loader2, Lock, Mail, Send, X } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Check, Copy, Globe, Loader2, Lock, Mail, Send, Undo2, X } from 'lucide-react';
 import { toast } from 'sonner';
 
 import { Button } from '@/components/ui/button';
@@ -25,6 +25,8 @@ import {
 } from '@/components/ui/dialog';
 import { cn } from '@/lib/utils';
 import { useAuth } from '@/contexts/AuthContext';
+import { isAdmin } from '@/lib/permissions';
+import { useModuleOwners } from '@/hooks/useModuleOwners';
 
 import {
   newsletterProviderLabel,
@@ -46,6 +48,7 @@ import {
   newsletterWebUrl,
   useNewsletterWebPublication,
   useSaveNewsletterIssue,
+  useWithdrawNewsletterPublication,
 } from '@/hooks/useNewsletterIssues';
 import { usePublicSiteUrl } from '@/hooks/useSitePublish';
 import { renderNewsletter, renderNewsletterPlain, type PreviewBlockKey } from '@/lib/newsletter/render';
@@ -101,6 +104,12 @@ export function NewsletterEditorDialog({ open, onClose, duplicateFrom }: Props) 
   const publicSiteUrlQ = usePublicSiteUrl();
   const publicSiteUrl = publicSiteUrlQ.data ?? '';
   const publication = useNewsletterWebPublication();
+  const withdrawMut = useWithdrawNewsletterPublication();
+  const ownersQ = useModuleOwners();
+  // Odpowiednik can_manage_newsletters() w bazie (RPC i tak to sprawdza).
+  const canManageNewsletters =
+    isAdmin(profile?.role) ||
+    (ownersQ.data ?? []).some((o) => o.module === 'newsletter' && o.user_id === userId && o.user?.is_active !== false);
 
   const [step, setStep] = useState<Step>('edit');
   const [active, setActive] = useState<PreviewBlockKey | null>(null);
@@ -350,6 +359,23 @@ export function NewsletterEditorDialog({ open, onClose, duplicateFrom }: Props) 
       action: { label: 'Duplikuj jako nowy', onClick: duplicateAsNew },
     });
 
+  /** Zarządzający cofa zgłoszenie nieopublikowanego szkicu - treść wraca do edycji pod tym samym linkiem. */
+  const withdrawPublication = async () => {
+    const issueId = issueIdRef.current;
+    if (!issueId) return;
+    try {
+      await withdrawMut.mutateAsync(issueId);
+      setFrozen(false);
+      toast.success('Zgłoszenie publikacji wycofane', {
+        description: 'Wydanie wróciło do edycji. Przy najbliższej wysyłce docelowej zostanie zgłoszone ponownie.',
+      });
+    } catch (err) {
+      toast.error('Nie udało się wycofać zgłoszenia publikacji', {
+        description: err instanceof Error ? err.message : 'Nieznany błąd',
+      });
+    }
+  };
+
   const handleSend = async () => {
     const targets = requireTargets();
     if (!targets) return;
@@ -564,6 +590,11 @@ export function NewsletterEditorDialog({ open, onClose, duplicateFrom }: Props) 
                 <Button variant="outline" size="sm" onClick={duplicateAsNew}>
                   <Copy /> Duplikuj jako nowy
                 </Button>
+                {canManageNewsletters && (
+                  <Button variant="outline" size="sm" onClick={withdrawPublication} disabled={withdrawMut.isPending || sending}>
+                    <Undo2 /> Wycofaj zgłoszenie publikacji
+                  </Button>
+                )}
               </p>
             )}
           </div>

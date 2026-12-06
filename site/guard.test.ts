@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { guardDist, PAGES_MAX_FILE_BYTES } from './guard';
+import { guardDist, PAGES_MAX_FILE_BYTES, scanText } from './guard';
 
 const dirs: string[] = [];
 function dist(files: Record<string, string | Uint8Array>): string {
@@ -65,5 +65,20 @@ describe('guardDist', () => {
   it('pilnuje limitu rozmiaru pliku Pages', () => {
     const dir = dist({ 'assets/big.png': new Uint8Array(PAGES_MAX_FILE_BYTES + 1) });
     expect(issues(dir)).toEqual([`assets/big.png: plik większy niż ${PAGES_MAX_FILE_BYTES} B`]);
+  });
+});
+
+describe('scanText', () => {
+  it('te same reguły co guardDist dla jednego pliku (wzorce, eyJ tylko w tekstowych, hosty, nazwa pliku)', () => {
+    expect(scanText('n/abc/index.html', '<p>SupaBase</p><a href="/rest/v1/x">eyJx</a>', [])).toEqual([
+      { file: 'n/abc/index.html', issue: '/rest/v1' },
+      { file: 'n/abc/index.html', issue: 'supabase' },
+      { file: 'n/abc/index.html', issue: 'eyJ' },
+    ]);
+    expect(scanText('a.png', 'eyJ', [])).toEqual([]);
+    expect(scanText('crm.biuro.example.txt', '<a href="https://CRM.biuro.example">', ['crm.biuro.example'])).toEqual([
+      { file: 'crm.biuro.example.txt', issue: 'host crm.biuro.example' },
+    ]);
+    expect(scanText('n/abc/index.html', '<p>Treść</p>', ['crm.biuro.example'])).toEqual([]);
   });
 });
