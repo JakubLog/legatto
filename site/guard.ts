@@ -48,10 +48,30 @@ function walk(dir: string, out: string[]): void {
   }
 }
 
+/**
+ * Wzorce i hosty w jednym pliku wynikowym `rel` (ścieżka z `/`). `text` to bajty pliku zdekodowane
+ * jako latin1 - jak w guardDist, żeby wynik był identyczny z odczytem pliku z dysku.
+ */
+export function scanText(rel: string, text: string, denyHosts: readonly string[]): GuardFinding[] {
+  const findings: GuardFinding[] = [];
+  // Nazwa pliku też jest częścią publikacji (URL).
+  const named = `${rel}\n${text}`;
+  const lower = named.toLowerCase();
+  const isText = TEXT_EXTENSIONS.has(extension(rel));
+  for (const { pattern, caseSensitive } of FIXED_PATTERNS) {
+    if (caseSensitive && !isText) continue;
+    const found = caseSensitive ? named.includes(pattern) : lower.includes(pattern.toLowerCase());
+    if (found) findings.push({ file: rel, issue: pattern });
+  }
+  for (const host of denyHosts.map((h) => h.trim().toLowerCase()).filter(Boolean)) {
+    if (lower.includes(host)) findings.push({ file: rel, issue: `host ${host}` });
+  }
+  return findings;
+}
+
 /** Skanuje katalog wynikowy; `denyHosts` porównywane bez wielkości liter (host biura, IP serwera...). */
 export function guardDist(dir: string, denyHosts: readonly string[]): GuardResult {
   const findings: GuardFinding[] = [];
-  const hosts = denyHosts.map((h) => h.trim().toLowerCase()).filter(Boolean);
   const files: string[] = [];
   walk(dir, files);
 
@@ -73,18 +93,7 @@ export function guardDist(dir: string, denyHosts: readonly string[]): GuardResul
     bytes += content.length;
     if (content.length > PAGES_MAX_FILE_BYTES) findings.push({ file: rel, issue: `plik większy niż ${PAGES_MAX_FILE_BYTES} B` });
 
-    // Nazwa pliku też jest częścią publikacji (URL).
-    const text = `${rel}\n${content.toString('latin1')}`;
-    const lower = text.toLowerCase();
-    const isText = TEXT_EXTENSIONS.has(extension(rel));
-    for (const { pattern, caseSensitive } of FIXED_PATTERNS) {
-      if (caseSensitive && !isText) continue;
-      const found = caseSensitive ? text.includes(pattern) : lower.includes(pattern.toLowerCase());
-      if (found) findings.push({ file: rel, issue: pattern });
-    }
-    for (const host of hosts) {
-      if (lower.includes(host)) findings.push({ file: rel, issue: `host ${host}` });
-    }
+    findings.push(...scanText(rel, content.toString('latin1'), denyHosts));
   }
   return { ok: findings.length === 0, files: files.length, bytes, findings };
 }

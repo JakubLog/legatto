@@ -11,6 +11,9 @@ import type { NewsletterProviderId } from '@/lib/integration-providers';
 // serwuje statyczna strona posła, więc przed wysyłką docelową wydanie trzeba na niej opublikować
 // (request_newsletter_publication -> job publikacji -> web_published_at). Od zgłoszenia treść wydania
 // jest zamrożona (trigger newsletter_issues_freeze_published) - zmiany wymagają nowego wydania.
+// Zgłasza i wycofuje zgłoszenie (withdraw_newsletter_publication) tylko zarządzający newsletterem
+// (migracja 20261207100000_newsletter_publication_guard.sql). Szkic odrzucony przez strażnika
+// zero-adres publisher wycofuje sam (service_site_reject_newsletter) - wraca do edycji.
 
 export interface NewsletterIssueSummary {
   id: string;
@@ -141,6 +144,8 @@ const PUBLICATION_POLL_MS = 4_000;
 const PUBLISH_ERROR_LABEL: Record<string, string> = {
   timeout: 'przekroczony czas publikacji',
   failed: 'błąd publikacji',
+  zero_address_app: 'treść zawiera niedozwolony adres lub token',
+  zero_address: 'treść zawiera niedozwolony adres lub token',
 };
 
 function sleep(ms: number, signal: AbortSignal): Promise<void> {
@@ -190,12 +195,18 @@ export function useNewsletterWebPublication() {
         if (signal.aborted) throw new NewsletterPublicationCancelledError();
         const { data: issue, error: issueError } = await supabase
           .from('newsletter_issues')
-          .select('web_published_at')
+          .select('web_published_at, web_publish_requested_at')
           .eq('id', issueId)
           .maybeSingle();
         if (issueError) throw issueError;
         if (!issue) throw new Error('Nie znaleziono wydania newslettera');
         if (issue.web_published_at) return;
+        // Zgłoszenie wycofane: publisher odrzucił treść (strażnik zero-adres) albo zarządzający je cofnął.
+        if (!issue.web_publish_requested_at) {
+          throw new Error(
+            `Strona posła nie opublikowała wydania (${PUBLISH_ERROR_LABEL.zero_address_app} albo zgłoszenie wycofano). Popraw treść i wyślij ponownie.`,
+          );
+        }
 
         if (jobId) {
           const { data: job, error: jobError } = await supabase
@@ -234,4 +245,14 @@ export function useNewsletterWebPublication() {
   }, []);
 
   return { phase, publish, cancel };
+}
+
+/** Cofa zgłoszenie publikacji szkicu, którego strona jeszcze nie opublikowała (tylko zarządzający newsletterem). */
+export function useWithdrawNewsletterPublication() {
+  return useMutation<void, Error, string>({
+    mutationFn: async (issueId) => {
+      const { error } = await supabase.rpc('withdraw_newsletter_publication', { p_issue_id: issueId });
+      if (error) throw new Error(error.message);
+    },
+  });
 }
