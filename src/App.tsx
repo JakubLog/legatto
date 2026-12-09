@@ -14,8 +14,10 @@ import { Toaster } from '@/components/ui/sonner';
 import { isSupabaseConfigured } from '@/integrations/supabase/client';
 import { isStandalonePwa } from '@/lib/pwa';
 import { INSTANCE } from '@/lib/instance';
+import { isAdminSurface } from '@/lib/adminSurface';
 
 const HomePage = lazy(() => import('@/pages/HomePage'));
+const AdminLauncher = lazy(() => import('@/pages/AdminLauncher'));
 const Login = lazy(() => import('@/pages/Login'));
 const Dashboard = lazy(() => import('@/pages/Dashboard'));
 const Kontakty = lazy(() => import('@/pages/Kontakty'));
@@ -79,11 +81,16 @@ export default function App() {
         <BrowserRouter>
           <Suspense fallback={<Fallback />}>
             <Routes>
-              {/* Publiczne strony - strona główna + (w przyszłości) /zgłoś, /aktualności */}
-              <Route element={<PublicLayout />}>
-                <Route index element={<HomePage />} />
-                {/* W Fazie 7: <Route path="zgłoś" element={<ZglosFormularz />} /> */}
-              </Route>
+              {isAdminSurface() ? (
+                // admin.app.<domena> (VPS): rozdzielnik adresów biura zamiast publicznej strony głównej.
+                <Route index element={<AdminLauncher />} />
+              ) : (
+                // Publiczne strony - strona główna + (w przyszłości) /zgłoś, /aktualności
+                <Route element={<PublicLayout />}>
+                  <Route index element={<HomePage />} />
+                  {/* W Fazie 7: <Route path="zgłoś" element={<ZglosFormularz />} /> */}
+                </Route>
+              )}
 
               {/* Logowanie - bez layoutu */}
               <Route path="/login" element={<Login />} />

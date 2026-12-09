@@ -1,12 +1,32 @@
 import { describe, expect, it } from 'vitest';
 
-import { adminUrl, consoleUrl, isAdminSurfaceRequired } from './adminSurface';
+import { adminUrl, consoleUrl, crmUrl, isAdminSurface, isAdminSurfaceRequired } from './adminSurface';
 
 describe('isAdminSurfaceRequired', () => {
   it('wymaga panelu tylko na powierzchni crm', () => {
     expect(isAdminSurfaceRequired({ surface: 'crm', adminOrigin: 'https://admin.app.example.pl' })).toBe(true);
     expect(isAdminSurfaceRequired({ surface: 'admin', adminOrigin: 'https://admin.app.example.pl' })).toBe(false);
     expect(isAdminSurfaceRequired({ surface: null, adminOrigin: null })).toBe(false);
+  });
+});
+
+describe('isAdminSurface (strona startowa zamiast strony głównej, baner trybu administratora)', () => {
+  it('tylko na powierzchni admin', () => {
+    expect(isAdminSurface({ surface: 'admin' })).toBe(true);
+    expect(isAdminSurface({ surface: 'crm' })).toBe(false);
+    expect(isAdminSurface({ surface: null })).toBe(false);
+  });
+});
+
+describe('crmUrl', () => {
+  it('dokleja ścieżkę do originu CRM', () => {
+    expect(crmUrl('/biuro/kontakty?q=1', { crmOrigin: 'https://app.example.pl/' })).toBe(
+      'https://app.example.pl/biuro/kontakty?q=1',
+    );
+  });
+
+  it('zwraca null bez originu CRM', () => {
+    expect(crmUrl('/biuro', { crmOrigin: null })).toBeNull();
   });
 });
 

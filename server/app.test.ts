@@ -74,7 +74,7 @@ beforeAll(async () => {
     config,
     loadHandler: (file) => handlers[file] ?? echo,
     staticFiles: new StaticFiles(dist, { '/index.html': (html) => html.replace('%APP_TITLE%', 'Biuro X') }),
-    env: { LEGATTO_TARGET: 'selfhost', SUPABASE_ANON_KEY: 'anon', APP_TITLE: 'Biuro X', INSTANCE_AI: 'off', INSTANCE_EMAIL: 'off', INSTANCE_MCP: 'on', ADMIN_ORIGIN: 'https://admin.app.example.pl' },
+    env: { LEGATTO_TARGET: 'selfhost', SUPABASE_ANON_KEY: 'anon', APP_TITLE: 'Biuro X', INSTANCE_AI: 'off', INSTANCE_EMAIL: 'off', INSTANCE_MCP: 'on', ADMIN_ORIGIN: 'https://admin.app.example.pl', CRM_ORIGIN: 'https://app.example.pl', SITE_ORIGIN: 'https://example.pl' },
     version: '1.2.3',
     trustedProxies: new Set(['10.255.255.1']),
   });
@@ -181,6 +181,8 @@ describe('nagłówki proxy i runtime-config', () => {
       supabaseAnonKey: 'anon',
       appTitle: 'Biuro X',
       adminOrigin: 'https://admin.app.example.pl',
+      crmOrigin: 'https://app.example.pl',
+      siteOrigin: 'https://example.pl',
       icsAllowedHosts: [],
       aiProviders: [],
       newsletterProviders: [],

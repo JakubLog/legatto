@@ -5,6 +5,7 @@ import { TopBar } from './TopBar';
 import { BottomNav } from './BottomNav';
 import { PrivacyProvider, usePrivacy } from '@/contexts/PrivacyContext';
 import { PrivacyOverlay } from '@/components/privacy/PrivacyOverlay';
+import { AdminModeBanner } from '@/components/admin/AdminModeBanner';
 import { ChunkErrorBoundary } from '@/components/ChunkErrorBoundary';
 import { Skeleton } from '@/components/ui/skeleton';
 import { SearchProvider } from '@/components/search/SearchProvider';
@@ -60,6 +61,7 @@ function ShellContent() {
           <Sidebar />
           <div className="flex min-w-0 flex-1 flex-col">
             <TopBar />
+            <AdminModeBanner />
             <div className="flex min-h-0 flex-1">
               {/* `@container`: treść modułów reaguje na szerokość obszaru modułu (`@md:` itd.), nie okna.
                   `relative`: elementy `absolute` bez pozycjonowanego przodka (np. `sr-only` przy polach radio)

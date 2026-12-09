@@ -26,6 +26,8 @@ const EMPTY: RuntimeConfig = {
   newsletterProviders: [],
   surface: null,
   adminOrigin: null,
+  crmOrigin: null,
+  siteOrigin: null,
 };
 
 export const RUNTIME_CONFIG: Readonly<RuntimeConfig> =

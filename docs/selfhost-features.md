@@ -8,6 +8,8 @@ Zmiany aplikacji dla instalacji na VPS biura (legatto-infra, PLAN sekcja D). Try
 - Baza: `public.require_admin_surface()` (migracja `20261121200000_admin_surface.sql`). Wymuszanie przy braku nagłówka: GUC `legatto.surface_enforce=on`, ustawiany przez serwer bazy VPS.
 - Funkcje Edge `admin-*` i `admin-export-data`: `supabase/functions/_shared/surface.ts`, env `LEGATTO_SURFACE_ENFORCE=1`. Poza powierzchnią admin zwracają 404.
 - UI: `src/lib/adminSurface.ts`, `AdminSurfaceNotice` (link do tej samej ścieżki na `admin.app`). Na `crm` akcje wrażliwe w Użytkownikach i eksport są ukryte.
+- Na `admin` CRM (`/biuro/*`) ma stały baner trybu administratora (`AdminModeBanner`) z linkiem do tej samej ścieżki na `app`. `admin.app.<domena>/` to strona startowa (`src/pages/AdminLauncher.tsx`) z odnośnikami: CRM, CRM w trybie administratora, panel biura (`/console/`), strona posła; publiczna strona główna jest tylko poza `admin`.
+- Originy hostów biura w `window.__LEGATTO__` (`adminOrigin`, `crmOrigin`, `siteOrigin`) pochodzą z env kontenera `ADMIN_ORIGIN`, `CRM_ORIGIN`, `SITE_ORIGIN` (szablon `bundle/env/app.env.tmpl` w legatto-node). Brak zmiennej = `null`, a odnośnik do tego hosta znika; na Vercelu zawsze `null`.
 
 ## A6. Strona posła (`site/`)
 

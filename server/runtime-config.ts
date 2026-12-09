@@ -54,10 +54,17 @@ export interface RuntimeConfigRequest {
   surface?: Surface | null;
 }
 
+/** Origin hosta biura z env kontenera (tylko VPS); pusty albo Vercel = null, błędny = błąd z nazwą zmiennej. */
+function officeOrigin(env: Env, name: string, selfhost: boolean): string | null {
+  const raw = selfhost ? trimmed(env, name) : '';
+  return raw ? parsePublicOrigin(raw, name) : null;
+}
+
 /**
  * Konfiguracja dla przeglądarki. VPS (LEGATTO_TARGET=selfhost): supabaseUrl = PUBLIC_SUPABASE_URL albo
  * origin żądania, klucze i tytuł z env kontenera (SUPABASE_ANON_KEY, TURNSTILE_KEY, SUPPORT_EMAIL,
- * APP_TITLE, ADMIN_ORIGIN). Vercel: zmienne VITE_* builda, bez powierzchni i hosta admina.
+ * APP_TITLE), originy hostów biura (ADMIN_ORIGIN, CRM_ORIGIN, SITE_ORIGIN). Vercel: zmienne VITE_*
+ * builda, bez powierzchni i hostów biura.
  */
 export function buildRuntimeConfig(env: Env, request: RuntimeConfigRequest): RuntimeConfig {
   const selfhost = deploymentTarget(env) === 'selfhost';
@@ -67,7 +74,6 @@ export function buildRuntimeConfig(env: Env, request: RuntimeConfigRequest): Run
     : selfhost
       ? (request.origin ?? '')
       : '';
-  const adminRaw = selfhost ? trimmed(env, 'ADMIN_ORIGIN') : '';
   return {
     version: request.version,
     supabaseUrl,
@@ -80,7 +86,9 @@ export function buildRuntimeConfig(env: Env, request: RuntimeConfigRequest): Run
     aiProviders: allowedAiProviders(env),
     newsletterProviders: allowedNewsletterProviders(env),
     surface: selfhost ? (request.surface ?? null) : null,
-    adminOrigin: adminRaw ? parsePublicOrigin(adminRaw, 'ADMIN_ORIGIN') : null,
+    adminOrigin: officeOrigin(env, 'ADMIN_ORIGIN', selfhost),
+    crmOrigin: officeOrigin(env, 'CRM_ORIGIN', selfhost),
+    siteOrigin: officeOrigin(env, 'SITE_ORIGIN', selfhost),
   };
 }
 

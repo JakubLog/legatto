@@ -38,4 +38,8 @@ export interface RuntimeConfig {
   surface: Surface | null;
   /** Origin panelu administracyjnego (https://admin.app.<domena>); null = brak osobnego hosta. */
   adminOrigin: string | null;
+  /** Origin CRM (https://app.<domena>); null = brak osobnego hosta (Vercel). */
+  crmOrigin: string | null;
+  /** Origin strony posła (https://<domena>); null = nieznany (Vercel). */
+  siteOrigin: string | null;
 }
