@@ -75,7 +75,7 @@ export type Command =
 
 /** Polecenia na jednym koncie bez dodatkowych opcji. */
 export interface AccountCommand {
-  cmd: 'disable' | 'enable' | 'remove';
+  cmd: 'disable' | 'enable' | 'remove' | 'reset-mfa';
   id: string;
   actor: string | null;
 }
@@ -89,6 +89,7 @@ const SYNTAX: Record<string, { options: readonly string[]; flags: readonly strin
   enable: { options: ['id', 'actor'], flags: ['json'] },
   remove: { options: ['id', 'actor'], flags: ['json'] },
   'set-role': { options: ['id', 'role', 'actor'], flags: ['json'] },
+  'reset-mfa': { options: ['id', 'actor'], flags: ['json'] },
 };
 
 function requireId(values: Map<string, string>): string {
@@ -151,7 +152,7 @@ export function parseCommand(argv: string[]): Command {
     case 'set-role':
       return { cmd, id: requireId(values), role: parseRole(values.get('role'), STAFF_ROLES), actor };
     default:
-      return { cmd: cmd as 'disable' | 'enable' | 'remove', id: requireId(values), actor };
+      return { cmd: cmd as AccountCommand['cmd'], id: requireId(values), actor };
   }
 }
 
@@ -438,9 +439,9 @@ function refusePosel(profile: Profile): void {
   }
 }
 
-/** Sesje, refresh tokeny, tokeny MCP, OAuth, push, zaufane przeglądarki + ban. Zwraca liczbę sesji. */
-async function revokeAndBan(db: SupabaseClient, id: string, reason: string): Promise<number> {
-  const { data, error } = await db.rpc('revoke_user_access', { p_user_id: id, p_reason: reason, p_ban: true });
+/** Sesje, refresh tokeny, tokeny MCP, OAuth, push, zaufane przeglądarki (+ ban). Zwraca liczbę sesji. */
+async function revokeAccess(db: SupabaseClient, id: string, reason: string, ban: boolean): Promise<number> {
+  const { data, error } = await db.rpc('revoke_user_access', { p_user_id: id, p_reason: reason, p_ban: ban });
   if (error) throw new CliError('error', new DbError(error, 'revoke_user_access').message);
   const sessions = data && typeof data === 'object' && 'sessions' in data ? Number(data.sessions) : 0;
   return Number.isFinite(sessions) ? sessions : 0;
@@ -455,7 +456,7 @@ async function disable(deps: Deps, c: AccountCommand): Promise<Record<string, un
   const profile = await loadProfile(deps.db, c.id);
   refusePosel(profile);
   // Najpierw odcięcie (liczba sesji do wyniku), potem profil: trigger kill switcha robi to samo i pisze audyt.
-  const sessions = await revokeAndBan(deps.db, profile.id, 'console.disable');
+  const sessions = await revokeAccess(deps.db, profile.id, 'console.disable', true);
   if (profile.is_active) await setActive(deps.db, profile.id, false);
   await audit(deps.db, 'user.paused', profile.id, c.actor, { sessions_revoked: sessions });
   return { ok: true, id: profile.id, sessions_revoked: sessions };
@@ -498,7 +499,7 @@ async function remove(deps: Deps, c: AccountCommand): Promise<Record<string, unk
     if (error) throw new CliError('error', new DbError(error, what).message);
   };
 
-  let sessions = await step('sessions_revoked', () => revokeAndBan(db, profile.id, 'console.remove'));
+  let sessions = await step('sessions_revoked', () => revokeAccess(db, profile.id, 'console.remove', true));
   await step('deactivated', async () => {
     if (profile.is_active) await setActive(db, profile.id, false);
   });
@@ -509,7 +510,7 @@ async function remove(deps: Deps, c: AccountCommand): Promise<Record<string, unk
     check((await db.from('profiles').update({ password_set: false }).eq('id', profile.id)).error, 'profiles.password_set');
   });
   // Sesje zalogowane starym hasłem między krokami.
-  sessions += await step('sessions_revoked_again', () => revokeAndBan(db, profile.id, 'console.remove'));
+  sessions += await step('sessions_revoked_again', () => revokeAccess(db, profile.id, 'console.remove', true));
   const mfaDeleted = await step('mfa_deleted', async () => {
     const { data, error } = await db.auth.admin.mfa.listFactors({ userId: profile.id });
     check(error, 'listFactors');
@@ -534,6 +535,42 @@ async function setRole(deps: Deps, c: Extract<Command, { cmd: 'set-role' }>): Pr
   return { ok: true, id: profile.id, role: c.role };
 }
 
+/**
+ * Zgubiony telefon z aplikacją uwierzytelniającą: wylogowanie wszędzie (bez bana) i usunięcie wszystkich
+ * czynników 2FA; hasło zostaje, więc osoba loguje się nim i od razu wpina nowy kod (MfaEnrollmentScreen).
+ * Dla każdej roli, także Posła - kto może to wywołać, decyduje panel (potwierdzenie kodem TOTP).
+ * Kolejność jak lockOutAccount: sesje, 2FA, sesje ponownie (sesja aal2 otwarta w międzyczasie).
+ */
+async function resetMfa(deps: Deps, c: AccountCommand): Promise<Record<string, unknown>> {
+  const { db } = deps;
+  const profile = await loadProfile(db, c.id);
+  let sessions = await revokeAccess(db, profile.id, 'console.reset_mfa', false);
+  const { data, error } = await db.auth.admin.mfa.listFactors({ userId: profile.id });
+  if (error) throw new CliError('error', new DbError(error, 'listFactors').message);
+  let deleted = 0;
+  let failed = false;
+  for (const factor of data?.factors ?? []) {
+    const { error: deleteError } = await db.auth.admin.mfa.deleteFactor({ userId: profile.id, id: factor.id });
+    if (deleteError) failed = true;
+    else deleted++;
+  }
+  sessions += await revokeAccess(db, profile.id, 'console.reset_mfa', false);
+  await audit(db, failed ? 'mfa.admin_reset_partial' : 'mfa.admin_reset', profile.id, c.actor, {
+    target_email: profile.email,
+    target_full_name: profile.full_name,
+    deleted_count: deleted,
+    sessions_revoked: sessions,
+  });
+  if (failed) {
+    throw new CliError('error', 'Nie udało się usunąć wszystkich kodów 2FA. Spróbuj ponownie.', {
+      id: profile.id,
+      mfa_deleted: deleted,
+      sessions_revoked: sessions,
+    });
+  }
+  return { ok: true, id: profile.id, mfa_deleted: deleted, sessions_revoked: sessions };
+}
+
 export async function runCommand(deps: Deps, c: Command): Promise<Record<string, unknown>> {
   switch (c.cmd) {
     case 'list':
@@ -550,5 +587,7 @@ export async function runCommand(deps: Deps, c: Command): Promise<Record<string,
       return remove(deps, c);
     case 'set-role':
       return setRole(deps, c);
+    case 'reset-mfa':
+      return resetMfa(deps, c);
   }
 }

@@ -524,6 +524,42 @@ describe('set-role', () => {
   });
 });
 
+describe('reset-mfa (zgubiony telefon)', () => {
+  it('usuwa wszystkie 2FA i wylogowuje bez bana; hasło i konto bez zmian; także Poseł', async () => {
+    const f = fake({ profiles: [poselActive(), profile(2)], factors: { [id(1)]: ['f1', 'f2'] } });
+    expect(await run(f, ['reset-mfa', `--id=${id(1)}`, '--actor=ewa', '--json'])).toEqual({
+      ok: true,
+      id: id(1),
+      mfa_deleted: 2,
+      sessions_revoked: 4,
+    });
+    expect(f.factors[id(1)]).toEqual([]);
+    const revokes = f.calls.filter((c) => c.op === 'revoke_user_access').map((c) => c.args.p_ban);
+    expect(revokes).toEqual([false, false]);
+    expect(f.users[0].banned_until).toBeNull();
+    expect(f.profiles[0]).toMatchObject({ is_active: true, password_set: true });
+    expect(f.calls.some((c) => c.op === 'updateUserById' || c.op.startsWith('update:'))).toBe(false);
+    expect(f.audits()).toEqual([
+      expect.objectContaining({
+        p_action: 'mfa.admin_reset',
+        p_entity_id: id(1),
+        p_metadata: expect.objectContaining({ console_actor: 'ewa', deleted_count: 2, sessions_revoked: 4 }),
+      }),
+    ]);
+  });
+
+  it('nieudane usunięcie 2FA: błąd z liczbami i wpis audytu częściowego resetu', async () => {
+    const f = fake({ profiles: [profile(2)], factors: { [id(2)]: ['f1'] }, failDeleteFactor: true });
+    const err = await failure(run(f, ['reset-mfa', `--id=${id(2)}`]));
+    expect(errorResponse(err)).toMatchObject({ ok: false, error: 'error', id: id(2), mfa_deleted: 0 });
+    expect(f.audits().map((a) => a.p_action)).toEqual(['mfa.admin_reset_partial']);
+  });
+
+  it('nieznane konto: not_found', async () => {
+    expect((await failure(run(fake(), ['reset-mfa', `--id=${id(5)}`]))).code).toBe('not_found');
+  });
+});
+
 describe('errorResponse', () => {
   it('nie przenosi treści nieoczekiwanych błędów', () => {
     const response = errorResponse(new Error('token=secret-value'));

@@ -5,7 +5,7 @@
 //   node /app/server/crm-accounts.mjs create --email=E --full-name=N --role=posel|administrator|pracownik|asystent
 //                                            [--office-id=UUID] [--send-email] [--actor=LOGIN] --json
 //   node /app/server/crm-accounts.mjs link --id=UUID [--send-email] [--actor=LOGIN] --json
-//   node /app/server/crm-accounts.mjs disable|enable|remove --id=UUID [--actor=LOGIN] --json
+//   node /app/server/crm-accounts.mjs disable|enable|remove|reset-mfa --id=UUID [--actor=LOGIN] --json
 //   node /app/server/crm-accounts.mjs set-role --id=UUID --role=administrator|pracownik|asystent [--actor=LOGIN] --json
 //
 // Wynik: jeden obiekt JSON na stdout (także błąd: {"ok":false,"error","message"}), kod wyjścia 0 / 1 / 2 (argumenty).
