@@ -18,7 +18,7 @@ const OUT_DIR = path.join(ROOT, 'build');
 const ENTRIES = [
   { name: 'index', entry: 'server/index.ts' },
   { name: 'healthcheck', entry: 'server/healthcheck.ts' },
-  { name: 'first-posel', entry: 'server/first-posel.ts' },
+  { name: 'crm-accounts', entry: 'server/crm-accounts.ts' },
   { name: 'intake', entry: 'server/intake/cli.ts' },
   { name: 'site', entry: 'site/cli.ts' },
 ];

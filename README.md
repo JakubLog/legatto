@@ -107,9 +107,10 @@ Tryb włącza `LEGATTO_TARGET=selfhost` w env kontenera: SPA czyta konfigurację
 `INSTANCE_NEWSLETTER` i `INSTANCE_ICS` są domyślnie `off` (opt-in admina biura), a brak `ICS_ALLOWED_HOSTS`,
 `AI_PROVIDERS` albo `NEWSLETTER_PROVIDERS` oznacza brak dozwolonych hostów / dostawców - listy ustawia konsola biura
 zgodnie z allowlistą egress. Maile Auth wysyła Send Email Hook aplikacji
-(`server/auth-email-hook.ts`). Pierwszego Posła zakłada `node /app/server/first-posel.mjs --email … --name …
---delivery email|link` w kontenerze `app` - na serwerze biura wywołuje to panel biura (strona „Konto CRM”, link
-jednorazowy bez wysyłki e-mail); ponowne wywołanie dla nieaktywowanego konta wydaje nowy link.
+(`server/auth-email-hook.ts`). Konta CRM (pierwszy Poseł i cały zespół) zakłada panel biura → Osoby przez
+`node /app/server/crm-accounts.mjs list|create|link|disable|enable|remove|set-role --json` w kontenerze `app`
+(jednorazowy link na ekranie, opcjonalnie ten sam link e-mailem, gdy biuro ma skonfigurowany Resend); CRM na VPS
+nie zakłada kont, tylko odsyła do panelu. Opis: `docs/selfhost-features.md` (A14).
 
 - **Obrazy wydania** - `app` (`Dockerfile`), `functions` (`docker/functions/`, cache modułów zasiany w buildzie,
   bez sieci w runtime), `migrator` (`docker/migrator/`). `scripts/release/build-images.sh --version V --out DIR`

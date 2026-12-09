@@ -215,26 +215,43 @@ export interface SendEmailHookDeps {
   send: (email: AuthEmail, idempotencyKey: string) => Promise<void>;
 }
 
+/** Czy biuro skonfigurowało wysyłkę maili Auth (klucz Resend i adres nadawcy). Sam klucz nie wychodzi poza funkcję. */
+export async function authEmailConfigured(): Promise<boolean> {
+  const [settings, key] = await Promise.all([loadSettings(), loadResendKey()]);
+  return Boolean(key && settings.from_email);
+}
+
+/**
+ * Wysyłka maila Auth przez Resend kluczem i nadawcą z Integracje → Powiadomienia (hook i CLI kont,
+ * server/crm-accounts.ts). Brak konfiguracji = HookError 503.
+ */
+export async function sendAuthEmail(email: AuthEmail, idempotencyKey: string): Promise<void> {
+  const [settings, key] = await Promise.all([loadSettings(), loadResendKey()]);
+  if (!key || !settings.from_email) {
+    throw new HookError(503, 'Wysyłka e-maili wymaga klucza Resend i adresu nadawcy (Integracje → Powiadomienia).');
+  }
+  const from = settings.from_name ? `${settings.from_name} <${settings.from_email}>` : settings.from_email;
+  await sendEmail(
+    key,
+    { from, to: email.to, subject: email.subject, html: email.html, text: email.text, tags: [{ name: 'auth', value: email.kind }] },
+    idempotencyKey,
+    'auth',
+  );
+}
+
+/** Szablon zaproszenia z obrazu (`<appRoot>/supabase/templates/invite.html`). */
+export function readInviteTemplate(appRoot: string): string {
+  return fs.readFileSync(path.join(appRoot, 'supabase/templates/invite.html'), 'utf8');
+}
+
 /** Domyślne zależności: sekrety z env, szablon z obrazu, wysyłka przez Resend z ustawień biura. */
 export function defaultHookDeps(env: Record<string, string | undefined>, appRoot: string): SendEmailHookDeps {
   return {
     secrets: parseHookSecrets(env.GOTRUE_HOOK_SEND_EMAIL_SECRETS),
-    inviteTemplate: fs.readFileSync(path.join(appRoot, 'supabase/templates/invite.html'), 'utf8'),
+    inviteTemplate: readInviteTemplate(appRoot),
     now: () => Math.floor(Date.now() / 1000),
     origin: configuredInstanceOrigin,
-    send: async (email, idempotencyKey) => {
-      const [settings, key] = await Promise.all([loadSettings(), loadResendKey()]);
-      if (!key || !settings.from_email) {
-        throw new HookError(503, 'Wysyłka e-maili wymaga klucza Resend i adresu nadawcy (Integracje → Powiadomienia).');
-      }
-      const from = settings.from_name ? `${settings.from_name} <${settings.from_email}>` : settings.from_email;
-      await sendEmail(
-        key,
-        { from, to: email.to, subject: email.subject, html: email.html, text: email.text, tags: [{ name: 'auth', value: email.kind }] },
-        idempotencyKey,
-        'auth',
-      );
-    },
+    send: sendAuthEmail,
   };
 }
 

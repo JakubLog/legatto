@@ -1,4 +1,4 @@
-# Legatto self-host: strona posła, formularz, panel admin, eksport (A5–A8, A12, A13, U11)
+# Legatto self-host: strona posła, formularz, panel admin, eksport, konta z panelu biura (A5–A8, A12–A14, U11)
 
 Zmiany aplikacji dla instalacji na VPS biura (legatto-infra, PLAN sekcja D). Tryb Vercel / Supabase Cloud działa dalej do cutoveru ostatniej instancji.
 
@@ -60,12 +60,27 @@ Tabela `posts` (RLS Poseł/Administrator z aal2, audyt `post.*`), edytor `/biuro
 - Bez sekretów (hashe tokenów, PIN-y, klucze API, push, zaufane urządzenia, adresy ICS).
 - Audyt: `data.export_started|finished|failed`.
 
+## A14. Konta CRM z panelu biura (0.3.0)
+
+- Na VPS konta CRM wszystkich ról zakłada panel biura → Osoby (legatto-node). CRM pokazuje w Zespole biura `ConsoleAccountsNotice` („Konta zakłada się w panelu biura → Osoby”) zamiast „Dodaj osobę” na obu hostach (`accountsManagedInConsole()`); na Vercelu bez zmian. Pozostałe akcje kont w CRM (rola, biuro, deaktywacja, reset 2FA, linki e-mailem) zostają.
+- CLI w obrazie `app`: `node /app/server/crm-accounts.mjs <polecenie> --json` (`server/crm-accounts.ts`, logika `server/crm-accounts-lib.ts`); panel woła je przez `legatto-stack crm-accounts`. Zastępuje `first-posel.mjs`. Argumenty tylko `--nazwa=wartość`; wynik to jeden obiekt JSON na stdout, błąd `{"ok":false,"error","message"}` i kod 1 (2 dla `args`).
+  - `list` → `accounts[{id, email, full_name, role, is_active, password_set, office_id, banned}]`, `resend` (klucz Resend i nadawca ustawione; sam klucz nie wychodzi), `posel_configured` (Poseł lub Administrator ma hasło).
+  - `create --email= --full-name= --role=posel|administrator|pracownik|asystent [--office-id=] [--send-email]` → `{id, link, emailed}`. Pracownik/Asystent bez `--office-id` trafia do głównego (albo jedynego) aktywnego biura. `--role=posel` tylko w pierwszej konfiguracji: `posel_exists`, gdy Poseł lub Administrator ma hasło; ten sam adres nieaktywowanego Posła dostaje nowy link (`reissued: true`); inny nieaktywowany Poseł = `pending_other`. Zajęty adres = `email_taken` z `id` i `is_active` (panel przywraca wtedy konto przez `enable` + `link`).
+  - `link --id= [--send-email]` → `{link, kind: invite|recovery, emailed}`: bez hasła zaproszenie (albo magic link po kliknięciu zaproszenia), z hasłem link odzyskania (ekran nowego hasła, potem 2FA). Konto zablokowane = `inactive`.
+  - `disable` / `enable` (przerwa): `revoke_user_access` z banem + `profiles.is_active` (trigger kill switcha), odwrotnie zdjęcie bana; hasło i 2FA bez zmian.
+  - `remove` (odbierz dostęp): jak `disable` + losowe hasło (`password_set = false`) + usunięcie 2FA; konto i dane zostają, wraca tylko przez `enable` + `link`. Częściowa porażka: `failed_step` i `done`; ponowienie jest bezpieczne.
+  - `set-role --id= --role=administrator|pracownik|asystent`.
+  - Poseł: `disable`, `remove`, `set-role` = `posel_locked` (konto Posła zmienia tylko dostawca). Inne kody: `config`, `not_found`, `resend_missing`, `office_invalid`, `error`.
+- Linki (ważne `GOTRUE_MAILER_OTP_EXP`, domyślnie 24 h, jednorazowe, nowy unieważnia poprzedni) są tylko na stdout. `--send-email` wysyła ten sam link (ten sam token) przez Resend z Integracje → Powiadomienia (`sendAuthEmail` w `server/auth-email-hook.ts`, szablony hooka); bez konfiguracji `resend_missing`, błąd wysyłki = `emailed: false` i `email_error` (konto zostaje, link na ekranie).
+- Audyt (`service_log_audit`, aktor `null`, `metadata.via = "console"`, opcjonalnie `console_actor` z `--actor=`): `user.create`, `user.invite_resent`, `user.password_reset_sent`, `user.paused`, `user.resumed`, `user.removed`, `user.role_changed`, `user.orphan_auth_deleted`; plus wpisy triggerów (`user.profile_*`, `user.access_revoked|restored`). Bez linków i haseł.
+- Bez Resend „Nie pamiętam hasła” i maile zmiany adresu nie działają; reset hasła robi administrator w panelu („Nowy link do CRM”). Z Resend działają jak dotąd przez Send Email Hook.
+
 ## U11. Rozszerzenie Claude Desktop (`mcpb/`)
 
 `node mcpb/build.mjs` → `mcpb/dist/legatto.mcpb`. Proxy stdio ↔ `https://app.<domena>/api/mcp` (tylko tailnet), logowanie OAuth jak w aplikacji albo token MCP. Instrukcja: `mcpb/README.md`.
 
 ## Testy
 
-- `pnpm test` (vitest): `packages/public-submission`, `server/intake`, `supabase/functions/admin-export-data`, `site/`, UI.
+- `pnpm test` (vitest): `packages/public-submission`, `server/intake`, `server/crm-accounts`, `supabase/functions/admin-export-data`, `site/`, UI.
 - `node_modules/.bin/vitest run --config mcpb/vitest.config.mjs`.
 - `supabase/tests/run-features.sh`: świeży Postgres Supabase w Dockerze z migracjami GoTrue/Storage, wszystkie migracje, drugi przebieg nowych (idempotencja), etap contract, asercje SQL A5–A8, A12, A13.
