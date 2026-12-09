@@ -73,7 +73,7 @@ Tabela `posts` (RLS Poseł/Administrator z aal2, audyt `post.*`), edytor `/biuro
   - Poseł: `disable`, `remove`, `set-role` = `posel_locked` (konto Posła zmienia tylko dostawca). Inne kody: `config`, `not_found`, `resend_missing`, `office_invalid`, `error`.
 - Linki (ważne `GOTRUE_MAILER_OTP_EXP`, domyślnie 24 h, jednorazowe, nowy unieważnia poprzedni) są tylko na stdout. `--send-email` wysyła ten sam link (ten sam token) przez Resend z Integracje → Powiadomienia (`sendAuthEmail` w `server/auth-email-hook.ts`, szablony hooka); bez konfiguracji `resend_missing`, błąd wysyłki = `emailed: false` i `email_error` (konto zostaje, link na ekranie).
 - Audyt (`service_log_audit`, aktor `null`, `metadata.via = "console"`, opcjonalnie `console_actor` z `--actor=`): `user.create`, `user.invite_resent`, `user.password_reset_sent`, `user.paused`, `user.resumed`, `user.removed`, `user.role_changed`, `user.orphan_auth_deleted`; plus wpisy triggerów (`user.profile_*`, `user.access_revoked|restored`). Bez linków i haseł.
-- Bez Resend „Nie pamiętam hasła” i maile zmiany adresu nie działają; reset hasła robi administrator w panelu („Nowy link do CRM”). Z Resend działają jak dotąd przez Send Email Hook.
+- CRM nie ma samodzielnego resetu hasła (ekran logowania: „Zapomniałeś hasła? Skontaktuj się z biurem.”). Reset hasła robi administrator: w panelu „Nowy link do CRM” (`link`, z Resend opcjonalnie e-mailem), a w CRM na admin.app „Wyślij link resetu hasła” (wymaga Resend). Maile zmiany adresu i linki wysyłane z CRM idą przez Send Email Hook, więc działają tylko z Resend.
 
 ## U11. Rozszerzenie Claude Desktop (`mcpb/`)
 
