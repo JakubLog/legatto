@@ -4,6 +4,7 @@ import { Loader2 } from 'lucide-react';
 import { PasswordSetupScreen } from './PasswordSetupScreen';
 import { MfaEnrollmentScreen } from './MfaEnrollmentScreen';
 import { MfaChallengeScreen } from './MfaChallengeScreen';
+import { authGate } from './authGate';
 import { RememberThisDevice } from '@/components/auth/RememberThisDevice';
 
 export function ProtectedRoute() {
@@ -30,21 +31,18 @@ export function ProtectedRoute() {
     return <Navigate to="/login?reason=inactive" replace />;
   }
 
-  // User zaproszony przez Edge Function albo wchodzący linkiem odzyskania hasła - wymuszamy
-  // ustawienie hasła zanim dostanie się do reszty aplikacji.
-  if (!profile.password_set || passwordRecovery) {
-    return <PasswordSetupScreen />;
-  }
-
-  // 2FA wymuszone dla wszystkich. Brak verified factor → enrollment.
-  if (!mfa.verifiedTotp) {
-    return <MfaEnrollmentScreen />;
-  }
-
-  // Ma factor, ale session jest aal1 (po samym zalogowaniu hasłem) → challenge.
-  if (mfa.currentLevel === 'aal1' && mfa.nextLevel === 'aal2') {
-    return <MfaChallengeScreen />;
-  }
+  // Kolejność (authGate.ts): kod 2FA (konto z 2FA, sesja aal1) → ustawienie hasła (zaproszenie albo link
+  // odzyskania) → wpięcie 2FA (wymuszone dla wszystkich) → aplikacja.
+  const gate = authGate({
+    passwordSet: profile.password_set,
+    passwordRecovery,
+    hasVerifiedTotp: mfa.verifiedTotp !== null,
+    currentLevel: mfa.currentLevel,
+    nextLevel: mfa.nextLevel,
+  });
+  if (gate === 'mfa_challenge') return <MfaChallengeScreen />;
+  if (gate === 'password_setup') return <PasswordSetupScreen />;
+  if (gate === 'mfa_enroll') return <MfaEnrollmentScreen />;
 
   return (
     <>

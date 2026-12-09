@@ -11,6 +11,8 @@
 // (NOTIFICATIONS_DISPATCH_URL / adres instancji), nigdy z ustawień ani nagłówków żądania.
 // Token wysyłki (notification_server_config.dispatch_token) w nagłówku Authorization:
 //   POST ?op=dispatch       opróżnienie kolejki - wołane przez pg_net po wstawieniu powiadomień
+// Bez sesji (ekran logowania):
+//   GET  ?op=auth_email     { password_reset } - instalacja biurowa z kluczem Resend i nadawcą (reset hasła)
 //
 // Treści powiadomień, klucz Resend i klucze VAPID nie trafiają do przeglądarki.
 
@@ -22,11 +24,12 @@ import { resolveIssuer } from './_lib/issuer.js';
 import { isAal2Session } from './_lib/jwt.js';
 import { getAnonClient, getServiceClient } from './_lib/supabase.js';
 import { DbError, errorSummary } from './_lib/log-safe.js';
-import { instanceFlags } from './_lib/instance.js';
+import { deploymentTarget, instanceFlags } from './_lib/instance.js';
 import { deliver, dispatchPending, finalize, loadDispatchContext, OutboxRow } from './_lib/notifications/dispatch.js';
 import { countPushDevices } from './_lib/notifications/push.js';
 import { checkKey } from './_lib/notifications/resend.js';
 import {
+  authEmailConfigured,
   ensureVapidKeys,
   instanceOrigin,
   loadResendKey,
@@ -209,6 +212,21 @@ async function handleDispatch(req: VercelRequest) {
   return dispatchPending(Date.now() + DISPATCH_BUDGET_MS);
 }
 
+/**
+ * Bez sesji (ekran logowania): czy pokazać „Nie pamiętam hasła”. Tylko instalacja biurowa - mail resetu idzie
+ * przez Send Email Hook, więc wymaga klucza Resend i nadawcy (sam fakt konfiguracji, nigdy klucz). Na
+ * Vercelu false: ekran logowania zostaje bez zmian. Błąd odczytu = false (link po prostu się nie pokaże).
+ */
+async function handleAuthEmail(): Promise<{ password_reset: boolean }> {
+  if (deploymentTarget() !== 'selfhost') return { password_reset: false };
+  try {
+    return { password_reset: await authEmailConfigured() };
+  } catch (err) {
+    console.error('[notifications] auth_email', errorSummary(err));
+    return { password_reset: false };
+  }
+}
+
 // ---------------------------------------------------------------------------
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
@@ -219,6 +237,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     if (op === 'dispatch') {
       if (req.method !== 'POST') throw new ApiError(405, 'metoda', 'Method not allowed');
       return res.status(200).json(await handleDispatch(req));
+    }
+    if (op === 'auth_email') {
+      if (req.method !== 'GET') throw new ApiError(405, 'metoda', 'Method not allowed');
+      return res.status(200).json(await handleAuthEmail());
     }
     const getOps: Record<string, true> = { status: true, admin_status: true };
     const postOps: Record<string, true> = { test: true, admin_save: true };

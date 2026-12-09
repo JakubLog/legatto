@@ -215,12 +215,6 @@ export interface SendEmailHookDeps {
   send: (email: AuthEmail, idempotencyKey: string) => Promise<void>;
 }
 
-/** Czy biuro skonfigurowało wysyłkę maili Auth (klucz Resend i adres nadawcy). Sam klucz nie wychodzi poza funkcję. */
-export async function authEmailConfigured(): Promise<boolean> {
-  const [settings, key] = await Promise.all([loadSettings(), loadResendKey()]);
-  return Boolean(key && settings.from_email);
-}
-
 /**
  * Wysyłka maila Auth przez Resend kluczem i nadawcą z Integracje → Powiadomienia (hook i CLI kont,
  * server/crm-accounts.ts). Brak konfiguracji = HookError 503.

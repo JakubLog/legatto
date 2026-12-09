@@ -17,14 +17,15 @@ import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { getServiceClient } from '../api/_lib/supabase.js';
 import { configuredInstanceOrigin } from '../api/_lib/issuer.js';
-import { authEmailConfigured, buildAuthEmails, readInviteTemplate, sendAuthEmail } from './auth-email-hook.js';
+import { authEmailConfigured } from '../api/_lib/notifications/settings.js';
+import { buildAuthEmails, readInviteTemplate, sendAuthEmail } from './auth-email-hook.js';
 import { CliError, errorResponse, exitCode, parseCommand, runCommand, type Mailer } from './crm-accounts-lib.js';
 
 // Obraz: /app/server/crm-accounts.mjs → katalog aplikacji /app (szablon zaproszenia w supabase/templates).
 const APP_ROOT = process.env.LEGATTO_APP_ROOT?.trim() || path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 const mailer: Mailer = {
-  configured: async () => configuredInstanceOrigin() !== null && (await authEmailConfigured()),
+  configured: authEmailConfigured,
   send: async (to, type, tokenHash, fullName) => {
     const origin = configuredInstanceOrigin();
     if (!origin) throw new Error('Brak adresu instancji (OAUTH_ISSUER)');

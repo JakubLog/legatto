@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import { Navigate, useLocation, useSearchParams } from 'react-router-dom';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
@@ -11,9 +12,12 @@ import { Label } from '@/components/ui/label';
 import { AuthBackdrop, AuthHeader, AuthLayout } from '@/components/auth/AuthLayout';
 import { ProfilePicker } from '@/components/auth/ProfilePicker';
 import { TrustedPinForm } from '@/components/auth/TrustedPinForm';
+import { ForgotPasswordForm } from '@/components/auth/ForgotPasswordForm';
 import { CreatorAvatar } from '@/components/common/CreatorAvatar';
 import { usePublicSite } from '@/hooks/usePublicSite';
 import { safeRedirectPath } from '@/lib/safeRedirect';
+import { accountsManagedInConsole } from '@/lib/adminSurface';
+import { fetchPasswordResetAvailable, RESET_BY_ADMIN_HINT } from '@/lib/passwordReset';
 import {
   forgetRememberedProfile,
   isDeviceUsable,
@@ -30,6 +34,9 @@ const schema = z.object({
 
 type FormValues = z.infer<typeof schema>;
 
+// Instalacja biurowa (VPS): konta zakłada panel biura; reset hasła e-mailem tylko z kluczem Resend.
+const OFFICE_INSTALL = accountsManagedInConsole();
+
 /** Przykładowy adres z domeny instancji (biuro.kowalski.pl -> ty@kowalski.pl); lokalnie ty@example.pl. */
 function emailPlaceholder(): string {
   const host = window.location.hostname.replace(/^(www|biuro)\./, '');
@@ -44,12 +51,23 @@ export default function Login() {
   const [submitting, setSubmitting] = useState(false);
   // Profile zapamiętane na tym komputerze (null = jeszcze się wczytują) i bieżący krok ekranu.
   const [remembered, setRemembered] = useState<RememberedProfile[] | null>(null);
-  const [view, setView] = useState<'picker' | 'pin' | 'password'>('picker');
+  const [view, setView] = useState<'picker' | 'pin' | 'password' | 'forgot'>('picker');
   const [selected, setSelected] = useState<RememberedProfile | null>(null);
   const [remember, setRemember] = useState(true);
   // Ekran logowania jest anonimowy: marka posła z /api/public-site (anon nie ma get_public_*).
   const { data: site } = usePublicSite();
   const district = site?.identity.district_label ?? '';
+  const { data: resetAvailable = false } = useQuery({
+    queryKey: ['password-reset-available'],
+    queryFn: () => fetchPasswordResetAvailable(),
+    enabled: OFFICE_INSTALL,
+    staleTime: 5 * 60_000,
+  });
+  const footer = !OFFICE_INSTALL
+    ? 'Konto zakładane przez administratora. Zapomniałeś hasła? Skontaktuj się z biurem.'
+    : resetAvailable
+      ? 'Konto zakłada administrator biura w panelu biura.'
+      : `Konto zakłada administrator biura w panelu biura. ${RESET_BY_ADMIN_HINT}`;
 
   const reason = searchParams.get('reason');
   // Cel po zalogowaniu: `?redirect=` (np. powrót na /oauth/consent?...) tylko jako ścieżka w tym
@@ -148,7 +166,7 @@ export default function Login() {
   return (
     <AuthLayout
       contentClassName={currentView === 'picker' ? 'max-w-xl' : undefined}
-      footer="Konto zakładane przez administratora. Zapomniałeś hasła? Skontaktuj się z biurem."
+      footer={footer}
     >
       {reason === 'inactive' && (
         <div className="mb-6 rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">
@@ -216,7 +234,19 @@ export default function Login() {
             )}
 
             <div className="space-y-1.5">
-              <Label htmlFor="password">Hasło</Label>
+              <div className="flex items-baseline justify-between gap-2">
+                <Label htmlFor="password">Hasło</Label>
+                {resetAvailable && (
+                  <button
+                    type="button"
+                    className="rounded text-xs text-muted-foreground underline-offset-4 hover:text-foreground hover:underline max-md:text-sm"
+                    onClick={() => setView('forgot')}
+                    disabled={submitting}
+                  >
+                    Nie pamiętam hasła
+                  </button>
+                )}
+              </div>
               <Input
                 id="password"
                 type="password"
@@ -266,6 +296,10 @@ export default function Login() {
             )}
           </form>
         </>
+      )}
+
+      {currentView === 'forgot' && (
+        <ForgotPasswordForm defaultEmail={selected?.email ?? form.getValues('email')} onBack={() => setView('password')} />
       )}
     </AuthLayout>
   );

@@ -116,6 +116,16 @@ export async function loadResendKey(): Promise<string> {
   return row?.value.trim() ?? '';
 }
 
+/**
+ * Czy instancja może wysłać mail Auth (zaproszenie, reset hasła) przez Send Email Hook: adres instancji,
+ * klucz Resend i nadawca ustawione. Wynik to sam fakt konfiguracji - klucz nie wychodzi poza funkcję.
+ */
+export async function authEmailConfigured(): Promise<boolean> {
+  if (!configuredInstanceOrigin()) return false;
+  const [settings, key] = await Promise.all([loadSettings(), loadResendKey()]);
+  return Boolean(key && settings.from_email);
+}
+
 /** Adres publiczny portalu: https (http tylko localhost), sam origin. */
 export function normalizeAppUrl(raw: string): string {
   let url: URL;
