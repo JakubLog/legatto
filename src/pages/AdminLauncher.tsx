@@ -13,12 +13,13 @@ const TARGETS: Record<LauncherTarget, { title: string; description: string; Icon
   'crm-admin': {
     title: 'CRM — tryb administratora',
     description:
-      'Dla posła i administratora: konta użytkowników, reset 2FA, eksport danych, linki logowania. Działa tylko na urządzeniach biura.',
+      'Dla posła i administratora: reset 2FA, wylogowanie, eksport danych, linki logowania. Działa tylko na urządzeniach biura.',
     Icon: ShieldCheck,
   },
   console: {
     title: 'Panel biura',
-    description: 'Serwer i urządzenia biura, osobne konto panelu. Działa tylko na urządzeniach biura.',
+    description:
+      'Osoby (konta CRM i urządzenia), kopia danych, bezpieczeństwo i aktualizacje serwera. Osobne konto panelu. Działa tylko na urządzeniach biura.',
     Icon: ServerCog,
   },
   site: {

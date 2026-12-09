@@ -27,11 +27,14 @@ import { ResetMfaDialog } from '@/components/admin/ResetMfaDialog';
 import { RevokeSessionsDialog } from '@/components/admin/RevokeSessionsDialog';
 import { AccountDetailsDialog } from '@/components/admin/AccountDetailsDialog';
 import { AdminSurfaceNotice } from '@/components/admin/AdminSurfaceNotice';
-import { isAdminSurfaceRequired } from '@/lib/adminSurface';
+import { ConsoleAccountsNotice } from '@/components/admin/ConsoleAccountsNotice';
+import { accountsManagedInConsole, isAdminSurfaceRequired } from '@/lib/adminSurface';
 
-// CRM na VPS: tworzenie/usuwanie kont, reset 2FA, wylogowanie i linki logowania tylko w panelu
-// administracyjnym (proxy odrzuca admin-* poza nim). Stała runtime - nie zmienia się w trakcie sesji.
+// CRM na VPS: usuwanie kont, reset 2FA, wylogowanie i linki logowania tylko w panelu administracyjnym
+// (proxy odrzuca admin-* poza nim). Stała runtime - nie zmienia się w trakcie sesji.
 const SENSITIVE_ACTIONS = !isAdminSurfaceRequired();
+// Instalacja biurowa: konta zakłada panel biura → Osoby (jedno miejsce), nie CRM. Vercel: CRM jak dotąd.
+const CREATE_IN_CRM = !accountsManagedInConsole();
 
 export default function AdminUsers() {
   const { profile: me } = useAuth();
@@ -106,10 +109,11 @@ export default function AdminUsers() {
         icon={UsersIcon}
         title="Zespół biura"
         description={isLoading ? 'Wczytywanie...' : `${users?.length ?? 0} ${plural(users?.length ?? 0, 'osoba', 'osoby', 'osób')}`}
-        actions={SENSITIVE_ACTIONS ? <CreateUserDialog offices={offices} canManagePosel={canManagePosel} /> : undefined}
+        actions={SENSITIVE_ACTIONS && CREATE_IN_CRM ? <CreateUserDialog offices={offices} canManagePosel={canManagePosel} /> : undefined}
       />
 
-      {!SENSITIVE_ACTIONS && <AdminSurfaceNotice feature="Dodawanie i usuwanie kont, reset 2FA, wylogowanie, linki logowania" />}
+      {!CREATE_IN_CRM && <ConsoleAccountsNotice />}
+      {!SENSITIVE_ACTIONS && <AdminSurfaceNotice feature="Usuwanie kont, reset 2FA, wylogowanie, linki logowania" />}
 
       {usersError && (
         <ErrorNotice

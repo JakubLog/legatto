@@ -60,6 +60,19 @@ export function consoleUrl(config: SurfaceConfig = RUNTIME_CONFIG): string | nul
   return adminUrl('/console/', config);
 }
 
+/**
+ * Instalacja biurowa (VPS, dowolna powierzchnia): konta CRM zakłada panel biura → Osoby, nie CRM. Na Vercelu
+ * (surface null) konta zakłada się w CRM jak dotąd.
+ */
+export function accountsManagedInConsole(config: Pick<RuntimeConfig, 'surface'> = RUNTIME_CONFIG): boolean {
+  return config.surface !== null;
+}
+
+/** Strona „Osoby” panelu biura (zakładanie kont i urządzeń); null bez hosta panelu. */
+export function consolePeopleUrl(config: SurfaceConfig = RUNTIME_CONFIG): string | null {
+  return adminUrl('/console/osoby', config);
+}
+
 export type LauncherTarget = 'crm' | 'crm-admin' | 'console' | 'site';
 
 export interface LauncherLink {
