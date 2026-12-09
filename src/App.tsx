@@ -14,7 +14,7 @@ import { Toaster } from '@/components/ui/sonner';
 import { isSupabaseConfigured } from '@/integrations/supabase/client';
 import { isStandalonePwa } from '@/lib/pwa';
 import { INSTANCE } from '@/lib/instance';
-import { isAdminSurface } from '@/lib/adminSurface';
+import { rootIndex } from '@/lib/adminSurface';
 
 const HomePage = lazy(() => import('@/pages/HomePage'));
 const AdminLauncher = lazy(() => import('@/pages/AdminLauncher'));
@@ -66,6 +66,9 @@ function Fallback() {
   );
 }
 
+// Strona `/` według hosta (stała runtime, jak RUNTIME_CONFIG).
+const ROOT = rootIndex();
+
 export default function App() {
   if (!isSupabaseConfigured) {
     return (
@@ -81,9 +84,12 @@ export default function App() {
         <BrowserRouter>
           <Suspense fallback={<Fallback />}>
             <Routes>
-              {isAdminSurface() ? (
+              {ROOT.kind === 'launcher' ? (
                 // admin.app.<domena> (VPS): rozdzielnik adresów biura zamiast publicznej strony głównej.
                 <Route index element={<AdminLauncher />} />
+              ) : ROOT.kind === 'redirect' ? (
+                // app.<domena> (VPS): od razu CRM; niezalogowanych ProtectedRoute odsyła do /login.
+                <Route index element={<Navigate to={ROOT.to} replace />} />
               ) : (
                 // Publiczne strony - strona główna + (w przyszłości) /zgłoś, /aktualności
                 <Route element={<PublicLayout />}>

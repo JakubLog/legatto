@@ -28,6 +28,20 @@ export function isAdminSurface(config: Pick<RuntimeConfig, 'surface'> = RUNTIME_
   return config.surface === 'admin';
 }
 
+/** Co pokazuje adres `/` danego hosta: rozdzielnik (admin.app), od razu CRM (app) albo publiczną stronę (Vercel). */
+export type RootIndex = { kind: 'launcher' } | { kind: 'redirect'; to: '/biuro' } | { kind: 'public' };
+
+/**
+ * Strona `/`: na admin.app.<domena> rozdzielnik adresów biura, na app.<domena> (VPS) od razu CRM - publiczna
+ * strona posła ma własny adres, a ProtectedRoute odsyła niezalogowanych do /login. Na Vercelu (surface null)
+ * publiczna strona główna jak dotąd.
+ */
+export function rootIndex(config: Pick<RuntimeConfig, 'surface'> = RUNTIME_CONFIG): RootIndex {
+  if (config.surface === 'admin') return { kind: 'launcher' };
+  if (config.surface === 'crm') return { kind: 'redirect', to: '/biuro' };
+  return { kind: 'public' };
+}
+
 /** Adres tej samej ścieżki w panelu administracyjnym; null, gdy instancja nie ma osobnego hosta. */
 export function adminUrl(path: string, config: SurfaceConfig = RUNTIME_CONFIG): string | null {
   return joinOrigin(config.adminOrigin, path);

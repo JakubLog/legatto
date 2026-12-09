@@ -2,6 +2,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 
+import { rootIndex } from '@/lib/adminSurface';
 import AdminLauncher from './AdminLauncher';
 
 function hrefs(html: string): string[] {
@@ -34,5 +35,19 @@ describe('AdminLauncher', () => {
       }),
     );
     expect(hrefs(html)).toEqual(['https://admin.app.example.pl/biuro', 'https://admin.app.example.pl/console/']);
+  });
+});
+
+describe('strona / według hosta (App.tsx)', () => {
+  it('admin.app: rozdzielnik adresów biura', () => {
+    expect(rootIndex({ surface: 'admin' })).toEqual({ kind: 'launcher' });
+  });
+
+  it('app.<domena> (crm): od razu CRM pod /biuro, nie publiczna strona główna', () => {
+    expect(rootIndex({ surface: 'crm' })).toEqual({ kind: 'redirect', to: '/biuro' });
+  });
+
+  it('Vercel (bez powierzchni): publiczna strona główna', () => {
+    expect(rootIndex({ surface: null })).toEqual({ kind: 'public' });
   });
 });
