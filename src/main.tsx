@@ -2,6 +2,7 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import '@fontsource-variable/inter';
 import App from './App';
+import { OfficeNetworkGate } from './components/common/OfficeNetworkGate';
 import { initAccessibility } from './lib/accessibility';
 import { isStandalonePwa } from './lib/pwa';
 import './index.css';
@@ -16,8 +17,12 @@ if (isStandalonePwa() && window.location.pathname === '/' && !new URLSearchParam
 
 initAccessibility();
 
+// Instalacja biurowa (VPS): logowanie i aplikacja dopiero przy połączeniu z siecią biura (Tailscale).
+// Bez tego service worker pokazywał zapisany ekran logowania także poza siecią biura. Na Vercelu bez zmian.
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <App />
+    <OfficeNetworkGate>
+      <App />
+    </OfficeNetworkGate>
   </StrictMode>,
 );
