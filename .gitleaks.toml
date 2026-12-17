@@ -19,3 +19,10 @@ paths = [
   '''^supabase/tests/run-features\.sh$''',
   '''^scripts/ci/db-stack\.sh$''',
 ]
+
+[[allowlists]]
+description = "Atrapa klucza Mistral w teście SQL dostawców integracji (supabase/tests/features.sql, od commita 08f781d)"
+condition = "AND"
+paths = ['''^supabase/tests/features\.sql$''']
+regexTarget = "secret"
+regexes = ['''^mistral-test-1234$''']

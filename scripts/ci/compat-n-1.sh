@@ -5,7 +5,8 @@
 #   2. migrator N z migracjami N (upgrade)                                         → powierzchnia „po”,
 #   3. każdy obiekt używany przez kod N-1 (tabele/kolumny/uprawnienia, RPC i argumenty, kubełki)
 #      musi przetrwać (scripts/ci/compat-n-1.mjs compare),
-#   4. testy SQL wydania N-1 (supabase/tests/features.sql, jeśli istnieją) na schemacie N.
+#   4. testy SQL wydania N-1 (supabase/tests/features.sql, jeśli istnieją) na schemacie N w środowisku
+#      jak supabase/tests/run-features.sh (czekające migracje contract N, bez legatto.surface_enforce).
 #
 #   scripts/ci/compat-n-1.sh [--previous <ref>] [--image <obraz migratora N>]
 # Domyślne N-1: najnowszy tag v* osiągalny z HEAD^ (tag na HEAD to samo wydanie N). Bez wcześniejszego
@@ -106,8 +107,22 @@ node scripts/ci/compat-n-1.mjs refs "$work/prev" >"$work/refs.json"
 node scripts/ci/compat-n-1.mjs compare "$work/refs.json" "$work/before.tsv" "$work/after.tsv"
 
 if [[ -f "$work/prev/supabase/tests/features.sql" ]]; then
+  # features.sql sprawdza stan docelowy ze środowiska supabase/tests/run-features.sh, nie tylko
+  # powierzchnię używaną przez kod N-1 (tę sprawdził krok wyżej na samym schemacie N):
+  #   - czekające migracje contract (supabase/migrations-contract/) są zastosowane (np. A6: anon bez
+  #     get_public_*); migrator ich nie stosuje, więc robimy to tu, po porównaniu powierzchni,
+  #   - serwer bez legatto.surface_enforce (tryb Vercel); wymuszanie A5 test włącza sam przez
+  #     set_config(..., true). Stos compat startuje bazę jak VPS (-c legatto.surface_enforce=on,
+  #     wymaga tego migrator), więc sesja testów wraca do wartości domyślnej.
+  echo "== migracje etapu contract N (supabase/migrations-contract)"
+  for f in supabase/migrations-contract/*.sql; do
+    [[ -e "$f" ]] || continue
+    stack_psql <"$f" >"$work/contract.log" 2>&1 \
+      || { echo "compat-n-1: migracja contract $(basename "$f") nieudana:" >&2; tail -20 "$work/contract.log" >&2; exit 1; }
+  done
   echo "== testy SQL N-1 na schemacie N"
-  stack_psql -At <"$work/prev/supabase/tests/features.sql" >/dev/null
+  { echo "set legatto.surface_enforce = off;"; cat "$work/prev/supabase/tests/features.sql"; } \
+    | stack_psql -At >/dev/null
   echo "compat-n-1: testy SQL N-1 OK"
 else
   echo "compat-n-1: N-1 nie ma supabase/tests/features.sql - pominięte"

@@ -132,6 +132,8 @@ Opis: `docs/selfhost-features.md` (A14).
   `supabase/migrations.baseline.json`; migracja contract czekająca na swoje wydanie leży w
   `supabase/migrations-contract/`. Job `compat-n-1` (`scripts/ci/compat-n-1.sh`) stosuje migracje N na bazie po
   migracjach N-1 i sprawdza, że tabele, kolumny, uprawnienia, RPC i kubełki używane przez kod N-1 przetrwały.
+  Potem uruchamia testy SQL wydania N-1 (`supabase/tests/features.sql`) w środowisku jak
+  `supabase/tests/run-features.sh`: z czekającymi migracjami contract N, sesja bez `legatto.surface_enforce`.
 - **Polityka Auth** - `supabase/selfhost/auth-policy.json` (zmienne GoTrue VPS) generuje
   `node scripts/instances/auth-policy.mjs --write` z `scripts/instances/policy.mjs`; CI (`--check`) pilnuje zgodności,
   a `legatto-infra` porównuje plik z konfiguracją usługi `auth`.
